@@ -126,8 +126,8 @@ func (p *Party) checkFriends() {
 	type pair struct{ id, name string }
 	var made, asked []pair
 	for _, m := range p.st.Members {
-		if m.ID == "" || m.ID == p.id || isFriend(fs, m.ID) {
-			continue
+		if m.ID == "" || !m.V || m.ID == p.id || isFriend(fs, m.ID) {
+			continue // only ids the relay checked count: anyone can type someone else's id
 		}
 		if !slices.Contains(p.offersOf(m), me) {
 			continue
@@ -162,8 +162,8 @@ func (p *Party) markFriends(s *Status) {
 	for i := range s.Members {
 		m := &s.Members[i]
 		m.Me = m.ID != "" && m.ID == p.id
-		if m.ID == "" || m.Me {
-			continue
+		if m.ID == "" || m.Me || !m.V {
+			continue // an unchecked id (an older F1 Party) could be anyone's
 		}
 		m.Friend = isFriend(fs, m.ID)
 		m.Sent = p.offers[m.ID] && !m.Friend

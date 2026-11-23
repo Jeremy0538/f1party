@@ -15,8 +15,9 @@ func TestFriendRequests(t *testing.T) {
 	me := "aaaaaaaaaaaa"
 	other := "bbbbbbbbbbbb"
 	p := &Party{id: me, st: Status{Mode: "host", Members: []Member{
-		{Role: "host", Name: "Ann", ID: me},
-		{Role: "guest", Name: "Bob", ID: other},
+		{Role: "host", Name: "Ann", ID: me, V: true},
+		{Role: "guest", Name: "Bob", ID: other, V: true},
+		{Role: "guest", Name: "Bob", ID: "cccccccccccc", Offers: []string{offerKey(me)}}, // unchecked: no friend actions
 	}}}
 	p.friendsSeenAt = time.Now() // no background "last seen" save racing the temp folder clean-up
 
@@ -56,5 +57,8 @@ func TestFriendRequests(t *testing.T) {
 	RemoveFriend(other)
 	if isFriend(loadFriends(), other) {
 		t.Fatal("still a friend after remove")
+	}
+	if g := p.Snapshot().Members[2]; g.Friend || g.Asked || g.Sent {
+		t.Errorf("an unchecked member got friend actions: %+v", g)
 	}
 }

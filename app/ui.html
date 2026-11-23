@@ -1612,7 +1612,7 @@ function renderMembers(s) {
 			try { await post("/api/makehost", { id: m.id }); } catch (e) { $("syncerr").textContent = e.message; }
 			refresh();
 		}));
-		if (!m.me && m.id) acts.append(friendControl(m));
+		if (!m.me && m.id) { const fc = friendControl(m); if (fc) acts.append(fc); }
 		li.append(acts);
 		ul.append(li);
 	}
@@ -2125,6 +2125,7 @@ $("jbegin").onclick = jump("begin"); $("jstart").onclick = jump("start"); $("jli
 
 // Friend control next to a member: a friend (filled icon), their request (Accept), ours (Request sent), or add.
 function friendControl(m) {
+	if (!m.v) return null; // the relay couldn't check who this is (an older F1 Party): no friend actions
 	if (m.friend) {
 		const s = document.createElement("span"); s.className = "fricon"; s.title = "Friend";
 		s.setAttribute("aria-label", m.name + " is your friend");

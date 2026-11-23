@@ -2,7 +2,11 @@
 // position; the relay timestamps it and fans it out to the guests. It also answers clock pings, so every
 // app can translate relay timestamps into its own clock, and keeps the member list for the UIs.
 //
-//   GET /f1party/ws?room=CODE&role=host|guest&name=NAME   (WebSocket)
+//   GET /f1party/ws?room=CODE&role=host|guest&name=NAME#ID   (WebSocket; headers X-F1P-Id and X-F1P-Secret make
+//        the member id checked: the relay then sets it itself and marks the member v:true)
+//   Who may host: the first host of a party, that same app again (its checked id), the member the host hands the
+//   party to (state.newHost), or anyone once the host has been gone for 15 s. Others get {t:"error"} and close
+//   4003. Joins that find no party are counted per IP (wrong codes); too many and the IP waits a few minutes.
 //   GET /f1party/health
 //   GET /f1party/join/CODE   (a page that opens f1party://join/CODE: the clickable link in Discord invites)
 //   POST /f1party/post       (group Discord invites: {key, kind, ...}; see postToDiscord)
@@ -71,11 +75,23 @@ export default {
 		if (req.headers.get("Upgrade") !== "websocket") return new Response("Expected WebSocket", { status: 426 });
 		const room = (url.searchParams.get("room") || "").toUpperCase();
 		if (!CODE_RE.test(room)) return new Response("Bad party code", { status: 400 });
-		return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(req);
+		// the member id is only trusted when the app proves it with its secret (like the push line)
+		const fwd = new Request(req);
+		fwd.headers.delete("x-f1p-verified");
+		const uid = req.headers.get("x-f1p-id") || "", secret = req.headers.get("x-f1p-secret") || "";
+		fwd.headers.delete("x-f1p-secret");
+		if (/^[0-9a-f]{12}$/.test(uid) && secret.length >= 20) {
+			const ok = await groupRoom(env).fetch("https://room/internal/verify", { method: "POST", body: JSON.stringify({ uid, secret }) });
+			if (ok.ok) fwd.headers.set("x-f1p-verified", uid);
+		}
+		return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(fwd);
 	},
 };
 
-type Attachment = { role: "host" | "guest"; name: string; drift?: number; status?: string; people?: string };
+type Attachment = { role: "host" | "guest"; name: string; drift?: number; status?: string; people?: string; id?: string; v?: boolean };
+// who hosts this party: the host's member id, whether it was checked, when the host went away, and the member
+// the host is handing the party to
+type HostRec = { id: string; v: boolean; offAt?: number; handover?: string };
 
 export class Room extends DurableObject<Env> {
 	async fetch(req: Request): Promise<Response> {
@@ -83,22 +99,55 @@ export class Room extends DurableObject<Env> {
 		if (url.pathname === "/internal/group") return this.people(await req.json());
 		if (url.pathname === "/internal/allow") return this.allowPost(url.searchParams.get("kind") || "", url.searchParams.get("needHost") === "1");
 		if (url.pathname === "/internal/peoplews") return this.peopleSocket(req);
+		if (url.pathname === "/internal/verify") return this.verify(await req.json());
+		if (url.pathname === "/internal/probe") return this.probe(url.searchParams.get("ip") || "?", url.searchParams.get("code") || "", url.searchParams.get("miss") === "1");
 		const role = url.searchParams.get("role") === "host" ? "host" : "guest";
-		const name = (url.searchParams.get("name") || "Guest").slice(0, 32);
+		const verified = req.headers.get("x-f1p-verified") || "";
+		const raw = url.searchParams.get("name") || "Guest";
+		const cut = raw.lastIndexOf("#");
+		const name = (cut >= 0 ? raw.slice(0, cut) : raw).slice(0, 24) || "Guest";
+		let id = verified;
+		if (!id && cut >= 0 && /^[0-9a-z]{4,16}$/.test(raw.slice(cut + 1))) id = raw.slice(cut + 1);
 		const pair = new WebSocketPair();
 		const [client, server] = Object.values(pair);
+		const refuse = (message: string, code: number) => {
+			server.accept();
+			server.send(JSON.stringify({ t: "error", message }));
+			server.close(code, message.slice(0, 100));
+			return new Response(null, { status: 101, webSocket: client });
+		};
+		const others = this.ctx.getWebSockets().map((ws) => ws.deserializeAttachment() as Attachment).filter((a) => a && !a.people);
+		let host = await this.ctx.storage.get<HostRec>("host");
+		const now = Date.now();
+		// an unchecked id may not be one a checked member uses (no showing up as someone else)
+		if (!verified && id && (others.some((a) => a.v && a.id === id) || (host?.v && host.id === id))) id = "";
+
+		// wrong codes: a join that finds no party (nobody in it, no host for a day) counts against the IP
+		const empty = others.length === 0 && (!host || (host.offAt !== undefined && now - host.offAt > 86400_000));
+		const ip = req.headers.get("cf-connecting-ip") || "?";
+		const globalRoom = this.env.ROOMS.get(this.env.ROOMS.idFromName("__global"));
+		const probe = (miss: boolean) => globalRoom.fetch(`https://room/internal/probe?ip=${encodeURIComponent(ip)}&code=${encodeURIComponent(url.searchParams.get("room") || "")}&miss=${miss ? 1 : 0}`);
+		if ((await probe(role === "guest" && empty)).status === 429)
+			return refuse("Too many wrong party codes. Wait a few minutes and check the code.", 4004);
 
 		if (role === "host") {
-			// A party has one host; a new host connection (e.g. after a reconnect) replaces the old one.
+			const hostOnline = this.ctx.getWebSockets("host").length > 0;
+			const gone = !hostOnline && host?.offAt !== undefined && now - host.offAt >= 15_000;
+			const same = !!host && !!id && id === host.id && (!!verified || !host.v);
+			const handedTo = !!host?.handover && !!id && id === host.handover;
+			if (host && !empty && !same && !handedTo && !gone) {
+				await probe(true);
+				return refuse("Someone else is hosting this party. Join it as a guest.", 4003);
+			}
+			host = { id, v: !!verified };
+			await this.ctx.storage.put("host", host);
+			// A party has one host; a new host connection (a reconnect, or a handover) replaces the old one.
 			for (const ws of this.ctx.getWebSockets("host")) ws.close(4001, "Replaced by a new host connection");
 		} else if (this.ctx.getWebSockets().length >= 50) {
-			server.accept();
-			server.send(JSON.stringify({ t: "error", message: "This party is full" }));
-			server.close(4002, "full");
-			return new Response(null, { status: 101, webSocket: client });
+			return refuse("This party is full", 4002);
 		}
 		this.ctx.acceptWebSocket(server, [role]);
-		server.serializeAttachment({ role, name } satisfies Attachment);
+		server.serializeAttachment({ role, name, id, v: !!verified } satisfies Attachment);
 
 		const last = await this.ctx.storage.get<object>("state");
 		const hostOnline = this.ctx.getWebSockets("host").length > 0;
@@ -147,6 +196,9 @@ export class Room extends DurableObject<Env> {
 			case "state": {
 				if (me.role !== "host") return;
 				const out = { ...msg, t: "state", s: Date.now() };
+				const to = typeof msg.newHost === "string" && /^[0-9a-z]{4,16}$/.test(msg.newHost) ? msg.newHost : undefined;
+				const h = await this.ctx.storage.get<HostRec>("host");
+				if (h && h.handover !== to) { h.handover = to; await this.ctx.storage.put("host", h); }
 				await this.ctx.storage.put("state", out);
 				this.broadcast(out, "guest");
 				break;
@@ -167,12 +219,33 @@ export class Room extends DurableObject<Env> {
 		if (me?.people) return; // a push line, not someone in a party
 		if (me.role === "host" && this.ctx.getWebSockets("host").filter((w) => w !== ws).length === 0) {
 			this.broadcast({ t: "host", online: false }, "guest");
+			const h = await this.ctx.storage.get<HostRec>("host");
+			if (h) { h.offAt = Date.now(); await this.ctx.storage.put("host", h); }
 		}
 		this.sendMembers(ws);
 	}
 
 	async webSocketError(ws: WebSocket) {
 		await this.webSocketClose(ws, 1011);
+	}
+
+	// (in "__group") an app's id + secret: is this app who it says it is?
+	private async verify(cmd: any): Promise<Response> {
+		const u = /^[0-9a-f]{12}$/.test(cmd?.uid || "") && typeof cmd?.secret === "string" ? await this.ctx.storage.get<User>("u:" + cmd.uid) : undefined;
+		return u && sameKey(await sha256(cmd.secret), u.secret) ? new Response("ok") : new Response("no", { status: 403 });
+	}
+
+	// (in "__global") party codes tried per IP: more than 8 different codes that found no party in 10 minutes
+	// and the IP waits (429) until the oldest wrong one is 10 minutes old.
+	private async probe(ip: string, code: string, miss: boolean): Promise<Response> {
+		const now = Date.now(), key = "probe:" + ip;
+		const tried = Object.fromEntries(Object.entries((await this.ctx.storage.get<Record<string, number>>(key)) || {}).filter(([, t]) => now - t < 600_000));
+		if (Object.keys(tried).length >= 8 && !(code in tried)) return new Response("wait", { status: 429 });
+		if (miss) {
+			tried[code] = now;
+			await this.ctx.storage.put(key, tried);
+		}
+		return new Response("ok");
 	}
 
 	// Group Discord posts: at most one of each kind per party every few minutes; an invite only while the
@@ -523,7 +596,7 @@ export class Room extends DurableObject<Env> {
 			.filter((ws) => ws !== closing)
 			.map((ws) => ws.deserializeAttachment() as Attachment)
 			.filter((a) => !a.people)
-			.map(({ role, name, drift, status }) => ({ role, name, drift, status }));
+			.map(({ role, name, id, v, drift, status }) => ({ role, name: id ? `${name}#${id}` : name, v: v || undefined, drift, status }));
 		this.broadcast({ t: "members", members }, undefined, closing);
 	}
 }

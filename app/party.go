@@ -10,6 +10,7 @@ import (
 	"log"
 	"math"
 	"math/rand"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -56,6 +57,7 @@ type Member struct {
 	Role   string   `json:"role"`
 	Name   string   `json:"name"`
 	ID     string   `json:"id,omitempty"`     // random id per app, sent as "name#id" (picks a new host)
+	V      bool     `json:"v,omitempty"`      // the relay checked the id (the app proved it with its secret)
 	Req    string   `json:"-"`                // pause request riding on the status ("p3" = pause, "r3" = resume)
 	Offers []string `json:"-"`                // friend requests riding on the status (first characters of ids)
 	Me     bool     `json:"me,omitempty"`     // this app
@@ -368,8 +370,12 @@ func (p *Party) connLoop(ctx context.Context, mode, code, name string) {
 	backoff := time.Second
 	for ctx.Err() == nil {
 		u := relayURL + "?" + url.Values{"room": {code}, "role": {mode}, "name": {name + "#" + p.id}}.Encode()
+		// id + secret: the relay checks who we are (no one else can show up as us or take over our party)
+		h := http.Header{}
+		h.Set("X-F1P-Id", p.id)
+		h.Set("X-F1P-Secret", presenceSecret())
 		dctx, dcancel := context.WithTimeout(ctx, 10*time.Second)
-		c, _, err := websocket.Dial(dctx, u, nil)
+		c, _, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPHeader: h})
 		dcancel()
 		if err != nil {
 			p.set(func(s *Status) { s.Connected = false; s.Status = "Can't reach the party server, retrying…" })
@@ -393,7 +399,8 @@ func (p *Party) connLoop(ctx context.Context, mode, code, name string) {
 		p.conn = c
 		p.st.Connected = true
 		p.mu.Unlock()
-		replaced := p.readLoop(ctx, c)
+		closed := p.readLoop(ctx, c)
+		replaced := closed == 4001
 		p.mu.Lock()
 		if p.conn == c { // only our own connection: a newer party may have its own by now
 			p.conn = nil
@@ -401,6 +408,23 @@ func (p *Party) connLoop(ctx context.Context, mode, code, name string) {
 		}
 		p.mu.Unlock()
 		c.CloseNow()
+		if closed == 4003 && mode == "host" {
+			// someone else hosts this party: follow them instead of knocking on the door again
+			s := p.Snapshot()
+			go func() {
+				p.Start("guest", s.Code, s.Name)
+				p.SetNote("Someone else is hosting this party, so you joined as a guest")
+			}()
+			return
+		}
+		if closed == 4004 { // too many wrong party codes from this network: wait before trying again
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(2 * time.Minute):
+			}
+			continue
+		}
 		if replaced {
 			// another member took over hosting (the host had left, or came back): don't reconnect as host
 			// (that would push them out again), carry on as a guest
@@ -426,9 +450,9 @@ func (p *Party) send(v any) {
 	_ = wsjson.Write(ctx, c, v)
 }
 
-// readLoop handles relay messages until the connection ends. It returns true when this host connection
-// was replaced by another host (close code 4001).
-func (p *Party) readLoop(ctx context.Context, c *websocket.Conn) bool {
+// readLoop handles relay messages until the connection ends. It returns the relay's close code: 4001 this host
+// connection was replaced by another host, 4003 someone else hosts the party, 4004 too many wrong codes.
+func (p *Party) readLoop(ctx context.Context, c *websocket.Conn) int {
 	pctx, pcancel := context.WithCancel(ctx)
 	defer pcancel()
 	go func() { // clock pings: fast at first, then every 5 s
@@ -448,7 +472,7 @@ func (p *Party) readLoop(ctx context.Context, c *websocket.Conn) bool {
 	for {
 		_, data, err := c.Read(ctx)
 		if err != nil {
-			return websocket.CloseStatus(err) == 4001
+			return int(websocket.CloseStatus(err))
 		}
 		var head struct {
 			T string `json:"t"`
