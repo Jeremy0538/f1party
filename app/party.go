@@ -133,6 +133,7 @@ type Party struct {
 	seenReq       map[string]string // host: last request seen per member
 	hostSince     time.Time         // when this app started hosting this party
 	hostOffAt     time.Time         // guest: since when the host has been offline
+	switches      switchLimit       // guest: how often the host changed the session lately (spam guard)
 	update        *Update           // a newer release, when there is one
 	jumping       string            // a jump to a moment of the session in progress ("" = none)
 	offers        map[string]bool   // friend requests we sent (member ids)
@@ -488,9 +489,11 @@ func (p *Party) readLoop(ctx context.Context, c *websocket.Conn) int {
 			}
 		case "state":
 			var fs FeedState
-			if json.Unmarshal(data, &fs) == nil {
+			if json.Unmarshal(data, &fs) == nil && cleanHostState(&fs) {
 				p.mu.Lock()
-				p.host, p.hostWhen = &fs, time.Now()
+				if p.host == nil || p.host.ContentID == fs.ContentID || p.switches.allow(time.Now()) {
+					p.host, p.hostWhen = &fs, time.Now()
+				}
 				p.mu.Unlock()
 			}
 		case "host":
@@ -1389,4 +1392,76 @@ func (p *Party) HostSession() (contentID, sessionType string) {
 		return "", ""
 	}
 	return p.host.ContentID, p.host.SessionType
+}
+
+// cleanHostState checks what a host sent before a guest acts on it: anyone who hosts can send anything, so
+// only sane values get through (a content id is a short plain id, times are real numbers in range). Text is cut
+// to size. Returns false for a state that can't be right; the guest then keeps the last good one.
+func cleanHostState(fs *FeedState) bool {
+	finite := func(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 }
+	if !finite(fs.Time) || fs.Time > 7*24*3600 || !finite(fs.At) || !finite(fs.Track) || !finite(fs.CountdownAt) {
+		return false
+	}
+	if fs.ContentID != "" && !plainID(fs.ContentID, 40) {
+		return false
+	}
+	if fs.NewHost != "" && !plainID(fs.NewHost, 16) {
+		fs.NewHost = ""
+	}
+	clip := func(s string, n int) string {
+		s = strings.Map(func(r rune) rune {
+			if r < 32 || r == 127 {
+				return -1
+			}
+			return r
+		}, s)
+		if r := []rune(s); len(r) > n {
+			s = string(r[:n])
+		}
+		return s
+	}
+	fs.Title, fs.SessionType = clip(fs.Title, 200), clip(fs.SessionType, 40)
+	if len(fs.Friends) > 50 {
+		fs.Friends = fs.Friends[:50]
+	}
+	ok := fs.Friends[:0]
+	for _, f := range fs.Friends {
+		if plainID(f, 16) {
+			ok = append(ok, f)
+		}
+	}
+	fs.Friends = ok
+	return true
+}
+
+// plainID: letters, digits, - and _ only, at most n long.
+func plainID(s string, n int) bool {
+	if s == "" || len(s) > n {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// switchLimit: a host may change the session a few times a minute (browsing the calendar); more than that is
+// ignored, so nobody can make everyone's MultiViewer open and close streams non-stop.
+type switchLimit struct{ at []time.Time }
+
+func (l *switchLimit) allow(now time.Time) bool {
+	recent := l.at[:0]
+	for _, t := range l.at {
+		if now.Sub(t) < time.Minute {
+			recent = append(recent, t)
+		}
+	}
+	l.at = recent
+	if len(l.at) >= 6 {
+		return false
+	}
+	l.at = append(l.at, now)
+	return true
 }
