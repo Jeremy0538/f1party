@@ -1,12 +1,15 @@
 # Builds the F1 Party app for every platform and publishes a GitHub release.
 # Every push to master releases automatically: the newest vX.Y.Z tag plus one minor (1.5.0 -> 1.6.0).
+# Every push to dev publishes a test build: a pre-release with the newest tag plus one on the last number
+# (1.17.0 -> 1.17.1 -> 1.17.2). It never becomes "latest", so the README links and stable users don't get it;
+# apps with Settings > Updates > Get test builds on do.
 # Pushing a tag like v2.0.0 by hand still works and uses that exact version.
 # Pushes that only touch docs/, relay/ or Markdown files do not release.
 name: Build
 
 on:
   push:
-    branches: [master]
+    branches: [master, dev]
     tags: ["v*"]
     paths-ignore: ["docs/**", "relay/**", "**.md"]
   workflow_dispatch:
@@ -26,14 +29,22 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       v: ${{ steps.v.outputs.v }}
+      test: ${{ steps.v.outputs.test }}
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - id: v
         run: |
+          test=false
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             v="${GITHUB_REF_NAME#v}"
+          elif [[ "$GITHUB_REF" == refs/heads/dev ]]; then
+            last=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)
+            last="${last#v}"; last="${last:-0.0.0}"
+            IFS=. read -r major minor patch <<< "$last"
+            v="$major.$minor.$((patch + 1))"
+            test=true
           else
             last=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)
             last="${last#v}"; last="${last:-0.0.0}"
@@ -41,6 +52,7 @@ jobs:
             v="$major.$((minor + 1)).0"
           fi
           echo "v=$v" >> "$GITHUB_OUTPUT"
+          echo "test=$test" >> "$GITHUB_OUTPUT"
           echo "Version: $v"
 
   build:
@@ -113,10 +125,10 @@ jobs:
         run: cd dist && sha256sum * > checksums.txt && cat checksums.txt
       - uses: actions/checkout@v5
         with:
-          sparse-checkout: app/whatsnew.go
-          sparse-checkout-cone-mode: false
+          fetch-depth: 0
           path: src
       - name: Patch notes (this version's "What's new" from app/whatsnew.go, like Clipper's CHANGELOG.md)
+        if: needs.version.outputs.test != 'true'
         env:
           V: ${{ needs.version.outputs.v }}
         run: |
@@ -131,12 +143,30 @@ jobs:
           PY
           [ -s notes.md ] || echo "::warning::app/whatsnew.go has no entry for $V: release notes are only the PR list"
           cat notes.md
+      - name: Test build notes (the commits since the previous build)
+        if: needs.version.outputs.test == 'true'
+        working-directory: src
+        run: |
+          prev=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)
+          { echo "Test build from dev. It can have bugs; only for people who switched on Get test builds."; echo
+            echo "## Changes since ${prev:-the start}"; echo
+            git log --no-merges --format='- %s' ${prev:+$prev..}HEAD | cut -c1-300; } > ../notes.md
+          cat ../notes.md
       - uses: softprops/action-gh-release@v2
         with:
           body_path: notes.md
           tag_name: v${{ needs.version.outputs.v }}
-          name: F1 Party ${{ needs.version.outputs.v }}
+          name: F1 Party ${{ needs.version.outputs.v }}${{ needs.version.outputs.test == 'true' && ' (test build)' || '' }}
           target_commitish: ${{ github.sha }}
-          generate_release_notes: true
-          make_latest: true
+          generate_release_notes: ${{ needs.version.outputs.test != 'true' }}
+          prerelease: ${{ needs.version.outputs.test == 'true' }}
+          make_latest: ${{ needs.version.outputs.test != 'true' }}
           files: dist/*
+      - name: Clean up old test builds (keep the last five)
+        if: needs.version.outputs.test == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list -R "$GITHUB_REPOSITORY" --limit 100 --json tagName,isPrerelease \
+            --jq '.[] | select(.isPrerelease) | .tagName' | sort -rV | tail -n +6 |
+            while read -r t; do gh release delete "$t" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag; done

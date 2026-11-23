@@ -762,6 +762,16 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 	mux.HandleFunc("POST /api/update", func(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, party.InstallUpdate())
 	})
+	mux.HandleFunc("POST /api/update/testbuilds", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ On bool }
+		json.NewDecoder(r.Body).Decode(&in)
+		updateConfig(func(c *config) { c.TestBuilds = in.On })
+		updateCheckedAt.Store(time.Now().Unix())
+		writeJSON(w, party.CheckUpdateNow())
+	})
+	mux.HandleFunc("POST /api/update/testbuild", func(w http.ResponseWriter, r *http.Request) {
+		replyErr(w, party.InstallTestBuild())
+	})
 	mux.HandleFunc("POST /api/quit", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]bool{"ok": true})
 		go func() { time.Sleep(200 * time.Millisecond); quit() }()
@@ -860,6 +870,7 @@ type config struct {
 	Notify         string         `json:"notify,omitempty"`         // calendar notifications: "", "main" or "all"
 	NotifySessions []int          `json:"notifySessions,omitempty"` // single sessions with their bell on         // the party you were in, to rejoin after a restart
 	AutoSyncOff    bool           `json:"autoSyncOff,omitempty"`    // a guest only syncs on "Sync to host" (auto-sync is on by default)
+	TestBuilds     bool           `json:"testBuilds,omitempty"`     // Settings → Updates → Get test builds (pre-releases from dev)
 	// Settings (the gear at the top right)
 	DesktopOff         bool              `json:"desktopOff,omitempty"`         // open on the desktop that happens to show
 	DesktopName        string            `json:"desktopName,omitempty"`        // the desktop for watching ("" = "F1")

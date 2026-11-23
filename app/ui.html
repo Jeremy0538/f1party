@@ -916,15 +916,34 @@ function updatesTab(group, hint) {
 		catch (e) { res.textContent = e.message; install.disabled = false; }
 	}, "primary hidden");
 	const ago = (t) => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 1 ? "just now" : m === 1 ? "a minute ago" : m < 60 ? m + " minutes ago" : "over an hour ago"; };
+	// Get test builds: the newest build from dev (X.Y.1, X.Y.2…), to try a change before it's released
+	const testIn = el("input", { type: "checkbox" });
+	const testRow = el("div", { className: "setrow" }, el("label", { title: "Off: back to the newest normal release" }, testIn, el("span", { textContent: "Get test builds" })));
+	const testBtn = btn("Install the newest test build", "Installs the newest test build, also when you already have it", async () => {
+		testBtn.disabled = true; testBtn.textContent = "Installing…";
+		try { await post("/api/update/testbuild"); res.textContent = "Downloading the test build: F1 Party restarts by itself (you stay in your party)."; }
+		catch (e) { res.textContent = e.message; testBtn.disabled = false; testBtn.textContent = "Install the newest test build"; }
+	}, "hidden");
+	testIn.addEventListener("change", async () => {
+		testIn.disabled = true; res.textContent = "Checking…";
+		try {
+			const r = await fetch("/api/update/testbuilds", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ On: testIn.checked }) });
+			if (!r.ok) throw new Error((await r.text()).trim() || "Couldn't check");
+			show(await r.json(), true);
+		} catch (e) { res.textContent = e.message; }
+		testIn.disabled = false;
+	});
 	const show = (r, fresh) => {
-		cur.textContent = r.version || cur.textContent;
+		cur.textContent = (r.version || cur.textContent.replace(/ \(test build\)$/, "")) + (r.test ? " (test build)" : "");
+		testIn.checked = !!r.testBuilds;
+		testBtn.classList.toggle("hidden", !r.testBuilds);
 		const u = r.update;
 		install.classList.toggle("hidden", !u);
 		if (u) {
 			install.dataset.url = u.url || ""; install.dataset.auto = u.auto && !u.error ? "1" : "";
 			install.disabled = !!u.busy;
 			install.textContent = u.busy || (u.auto && !u.error ? "Install " + u.version + " now" : "Download " + u.version);
-			res.textContent = u.error ? u.error : "F1 Party " + u.version + " is out.";
+			res.textContent = u.error ? u.error : u.test ? "Test build " + u.version + " is ready." : r.test && !r.testBuilds ? "Back to the normal release: " + u.version + "." : "F1 Party " + u.version + " is out.";
 		} else if (r.error) res.textContent = r.error;
 		else if (r.latest) res.textContent = "You have the newest version" + (fresh ? "." : " (checked " + ago(r.checked) + ").");
 		else res.textContent = r.checked ? "" : "Not checked yet.";
@@ -944,7 +963,11 @@ function updatesTab(group, hint) {
 			el("div", { className: "setrow" }, el("span", { className: "setlbl", textContent: "Your version" }), cur),
 			hint("F1 Party looks for updates when it starts and when you open it again from the tray. A new version shows a notification and the red Update button at the top; it installs only when you click it."),
 			el("div", { className: "row", style: "gap:8px; margin-top:4px" }, checkBtn, install),
-			res));
+			res),
+		group("Test builds",
+			hint("For trying out changes before everyone gets them. Test builds can have bugs. Switch it off to go back to the normal release."),
+			testRow,
+			el("div", { className: "row", style: "gap:8px; margin-top:4px" }, testBtn)));
 }
 $("sync").onclick = async () => { $("syncerr").textContent = ""; try { await post("/api/sync"); } catch (e) { $("syncerr").textContent = e.message; } };
 // Downloads menu: opens above the link, closes on a pick, a click elsewhere or Escape
@@ -1488,7 +1511,7 @@ async function refresh() {
 	partyUpdate = !!up; updateDots();
 	if (up) {
 		updateURL = up.url; updateAuto = !!up.auto && !up.error;
-		$("update").textContent = up.busy || up.error || "Update to " + up.version;
+		$("update").textContent = up.busy || up.error || (up.test ? "Test build " : "Update to ") + up.version;
 		$("update").title = up.error ? "Click to open the release page" : updateAuto ? "Installs the new version and restarts (you stay in your party)" : "Opens the release page";
 	}
 	const cd = s.countdown || 0;
