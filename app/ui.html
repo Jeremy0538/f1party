@@ -529,7 +529,7 @@
 	.mlist .nm .st { display:flex; align-items:center; font-size:11.5px; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 	.mlist .nm .st .dot { width:6px; height:6px; margin-right:6px; flex:none; }
 	.mlist .you { font-size:12px; line-height:20px; color:var(--dim); flex:none; margin-left:-3px; }
-	.mlist .drift { font-size:12px; font-variant-numeric:tabular-nums; color:var(--dim); min-width:44px; text-align:right; }
+	.mlist .drift { font-size:12px; font-variant-numeric:tabular-nums; color:var(--dim); min-width:44px; text-align:right; white-space:nowrap; }
 	.mlist .drift.ok { color:var(--ok); } .mlist .drift.warn { color:var(--warn); } .mlist .drift.bad { color:var(--bad); }
 	.toast { position:fixed; left:50%; bottom:24px; transform:translate(-50%, 12px); opacity:0; pointer-events:none; z-index:1000;
 		display:flex; align-items:center; gap:10px; max-width:min(440px, calc(100vw - 32px)); padding:11px 16px 11px 12px; border-radius:10px;
@@ -830,6 +830,8 @@ async function post(path, body) {
 }
 const fmtTime = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60;
 	return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
+// a member's gap in words: "0.4 s behind", "1.2 s ahead"
+const fmtGap = (d) => d == null ? "" : Math.abs(d) < 0.05 ? "0.0 s" : Math.abs(d).toFixed(1) + " s " + (d > 0 ? "ahead" : "behind");
 const fmtDrift = (d) => d == null ? "" : (Math.abs(d) < 0.05 ? "0.0 s" : (d > 0 ? "+" : "−") + Math.abs(d).toFixed(1) + " s");
 const flash = (btn, text, ok = true, ms = 1600) => {
 	const label = btn.querySelector("span") || btn, old = label.dataset.text || label.textContent;
@@ -1592,7 +1594,7 @@ const CROWN = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><
 let membersKey = "";
 function renderMembers(s) {
 	const ms = (s.members || []).slice().sort((a, b) => (b.role === "host") - (a.role === "host") || (b.me === true) - (a.me === true));
-	const key = JSON.stringify([s.mode, !!s.feed, myPicV, ms.map((m) => [m.id, m.name, m.role, m.me, m.status, m.v, m.friend, m.asked, m.sent, fmtDrift(m.drift)])]);
+	const key = JSON.stringify([s.mode, !!s.feed, myPicV, ms.map((m) => [m.id, m.name, m.role, m.me, m.status, m.v, m.friend, m.asked, m.sent, m.stale, fmtGap(m.drift)])]);
 	if (key === membersKey) return;
 	membersKey = key;
 	const ul = $("members"); ul.innerHTML = "";
@@ -1607,9 +1609,11 @@ function renderMembers(s) {
 		const dotCls = host || synced ? "ok" : /can't|error|offline/i.test(what) ? "bad" : "warn";
 		const st = el("span", { className: "st" }, el("span", { className: "dot " + dotCls }), el("span", { textContent: what }));
 		const li = el("li", {}, avatar(m.name, null, true, m.me ? picOf("me") : picOf(m.id)), el("span", { className: "nm" }, top, st));
-		if (!host && synced && m.drift != null) {
-			const d = Math.abs(m.drift);
-			li.append(el("span", { className: "drift " + (d <= 0.3 ? "ok" : d <= 2 ? "warn" : "bad"), textContent: fmtDrift(m.drift), title: "How far behind (−) or ahead (+) of the host" }));
+		// every guest's gap to the host (the host is the reference), also while syncing (#25); the live tolerance is wider
+		if (!host && m.stale) li.append(el("span", { className: "drift", textContent: "?", title: "No update from " + m.name + " for a few seconds" }));
+		else if (!host && m.drift != null) {
+			const d = Math.abs(m.drift), tol = s.feed && s.feed.live ? 0.5 : 0.3;
+			li.append(el("span", { className: "drift " + (d <= tol ? "ok" : d <= 2 ? "warn" : "bad"), textContent: fmtGap(m.drift), title: "How far " + m.name + " is ahead of or behind the host" }));
 		}
 		const acts = el("span", { className: "acts" });
 		if (s.mode === "host" && !host && !m.me && m.id) acts.append(iconBtn("crown", "Make " + m.name + " the host", async () => {

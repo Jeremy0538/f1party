@@ -64,6 +64,8 @@ type Member struct {
 	Sent   bool     `json:"sent,omitempty"`   // we asked them, no answer yet
 	Asked  bool     `json:"asked,omitempty"`  // they asked us
 	Drift  *float64 `json:"drift,omitempty"`
+	At     float64  `json:"at,omitempty"`    // relay time (ms) of their last report
+	Stale  bool     `json:"stale,omitempty"` // no report for a while: their drift is unknown (#25)
 	Status string   `json:"status,omitempty"`
 }
 
@@ -312,6 +314,14 @@ func (p *Party) Snapshot() Status {
 	}
 	s := p.st
 	s.Members = append([]Member(nil), p.st.Members...)
+	if len(p.samples) > 0 {
+		now := nowMs() + p.offset
+		for i, m := range s.Members {
+			if m.Role == "guest" && m.At > 0 && now-m.At > 6000 { // guests report every 2 s
+				s.Members[i].Stale, s.Members[i].Drift = true, nil
+			}
+		}
+	}
 	p.markFriends(&s)
 	if p.update != nil {
 		u := *p.update
@@ -1083,7 +1093,9 @@ func (p *Party) guestLoop(ctx context.Context) {
 				d, liveTrack = (own-hostTrack)/1000, true
 			}
 		}
-		drift = &d
+		if !host.Live || liveTrack {
+			drift = &d // live without timing: positions differ per computer, so no number rather than a wrong one
+		}
 
 		// mirror pause / play (not while a live hold is pausing us on purpose)
 		// (auto-sync off: only "Sync to host" does it)

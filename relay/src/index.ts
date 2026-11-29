@@ -22,7 +22,7 @@
 // Messages (JSON):
 //   any   -> relay  {t:"ping", c}                        relay -> same  {t:"pong", c, s}
 //   host  -> relay  {t:"state", ...feed state}          relay -> guests {t:"state", ..., s}  (s = relay ms)
-//   guest -> relay  {t:"report", drift, status}         relay -> all    {t:"members", members:[...]}
+//   guest -> relay  {t:"report", drift, status}         relay -> all    {t:"members", members:[...]} (at = report time)
 //   relay -> all    {t:"host", online}                   relay -> socket {t:"error", message} then close
 
 import { DurableObject } from "cloudflare:workers";
@@ -88,7 +88,7 @@ export default {
 	},
 };
 
-type Attachment = { role: "host" | "guest"; name: string; drift?: number; status?: string; people?: string; id?: string; v?: boolean };
+type Attachment = { role: "host" | "guest"; name: string; drift?: number; at?: number; status?: string; people?: string; id?: string; v?: boolean };
 // who hosts this party: the host's member id, whether it was checked, when the host went away, and the member
 // the host is handing the party to
 type HostRec = { id: string; v: boolean; offAt?: number; handover?: string };
@@ -205,7 +205,9 @@ export class Room extends DurableObject<Env> {
 			}
 			case "report":
 				if (me.role !== "guest") return;
-				me.drift = typeof msg.drift === "number" ? msg.drift : undefined;
+				// a real number of seconds (#22) and when it came, so everyone can tell an old one (#25)
+				me.drift = typeof msg.drift === "number" && Number.isFinite(msg.drift) && Math.abs(msg.drift) < 86400 ? msg.drift : undefined;
+				me.at = Date.now();
 				me.status = typeof msg.status === "string" ? msg.status.slice(0, 64) : undefined;
 				ws.serializeAttachment(me);
 				this.sendMembers();
@@ -596,7 +598,7 @@ export class Room extends DurableObject<Env> {
 			.filter((ws) => ws !== closing)
 			.map((ws) => ws.deserializeAttachment() as Attachment)
 			.filter((a) => !a.people)
-			.map(({ role, name, id, v, drift, status }) => ({ role, name: id ? `${name}#${id}` : name, v: v || undefined, drift, status }));
+			.map(({ role, name, id, v, drift, at, status }) => ({ role, name: id ? `${name}#${id}` : name, v: v || undefined, drift, at, status }));
 		this.broadcast({ t: "members", members }, undefined, closing);
 	}
 }
