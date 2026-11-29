@@ -279,6 +279,9 @@
 	.pickrow { flex-basis:100%; display:flex; gap:6px; align-items:center; }
 	.pickrow input { height:28px; width:auto; flex:1; color-scheme:dark; }
 	.pickrow button { height:28px; font-size:12px; }
+	.planrow { flex-basis:100%; display:flex; gap:6px; align-items:center; padding-left:52px; min-width:0; }
+	.planrow .plantxt { flex:1; min-width:0; font-size:12px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+	.planrow button { height:24px; padding:0 8px; font-size:11.5px; flex:none; }
 	.calfoot { margin-top:auto; padding-top:10px; font-size:12px; color:var(--faint); }
 	#cal { position:relative; }
 	.calhead button.notifbtn { display:inline-grid; place-items:center; color:var(--dim); }
@@ -1522,7 +1525,7 @@ async function refresh() {
 	try { s = await (await fetch("/api/status")).json(); }
 	catch { $("status").textContent = "F1 Party isn't running anymore"; return; }
 	// friends, teams or invites changed (the relay pokes F1 Party): fetch them now, not at the next 5 s refresh
-	if (s.peopleVer !== peopleVerSeen) { peopleVerSeen = s.peopleVer; refreshDiscord(); }
+	if (s.peopleVer !== peopleVerSeen) { peopleVerSeen = s.peopleVer; refreshDiscord(); if (tab === "cal") refreshCal(); }
 	const hadReqs = friendRequests().length; members = s.mode !== "idle" ? s.members || [] : [];
 	if (hadReqs || friendRequests().length) renderPeople();
 	savedName = s.name || ""; $("asname").textContent = savedName || "Guest"; myPicV = s.pic || "";
@@ -2301,6 +2304,26 @@ async function refreshCal() {
 		li.append(tm);
 		const st = document.createElement("span"); st.className = "st";
 		const acts = document.createElement("div"); acts.className = "acts";
+		const planRows = [];
+		// answers to your plan, and friends' planned parties for this session with your answer (#24)
+		const tally = (rs) => { const n = (a) => rs.filter((r) => r.a === a); const parts = [];
+			for (const [a, w] of [["going", "going"], ["maybe", "maybe"], ["no", "not going"]]) if (n(a).length) parts.push(n(a).map((r) => r.me ? "you" : r.name).join(", ") + " " + w);
+			return parts.join(" · "); };
+		if (x.plan && x.rsvp && x.rsvp.length) planRows.push(el("div", { className: "planrow" }, el("span", { className: "plantxt", textContent: tally(x.rsvp) })));
+		for (const sp of x.shared || []) {
+			const mine = (sp.rsvp.find((r) => r.me) || {}).a || "";
+			const row = el("div", { className: "planrow" },
+				el("span", { className: "plantxt", textContent: sp.ownerName + "'s party " + whenFmt.format(new Date(sp.at * 1000)) + (sp.replay ? " (replay)" : "") + (sp.rsvp.length ? " · " + tally(sp.rsvp) : ""), title: "Party code " + sp.code }));
+			for (const [a, w] of [["going", "Going"], ["maybe", "Maybe"], ["no", "Not going"]]) {
+				const b = btn(w, mine === a ? "Click again to take your answer back" : "Tell " + sp.ownerName + " and the others: " + w.toLowerCase(), async () => {
+					try { await post("/api/plan/rsvp", { owner: sp.owner, plan: sp.id, answer: mine === a ? "" : a }); } catch (e) { toast("Couldn't answer", e.message, false); }
+					refreshCal();
+				}, "small" + (mine === a ? " primary" : ""));
+				b.setAttribute("aria-pressed", String(mine === a));
+				row.append(b);
+			}
+			planRows.push(row);
+		}
 		if (x.plan) {
 			st.className = "st planned";
 			st.textContent = (x.plan.replay ? "Replay " : "Planned ") + whenFmt.format(new Date(x.plan.at * 1000));
@@ -2321,7 +2344,7 @@ async function refreshCal() {
 			acts.append(wb);
 			if (mode === "idle") acts.append(btn("Plan", "Plan a replay party at a time you pick", () => { picking = picking === x.key ? 0 : x.key; refreshCal(); }));
 		}
-		li.append(nm, st, acts);
+		li.append(nm, st, acts, ...planRows);
 		if (picking === x.key) {
 			li.classList.add("pick");
 			const row = document.createElement("div"); row.className = "pickrow";

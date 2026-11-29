@@ -10,6 +10,7 @@
 //   GET /f1party/health
 //   GET /f1party/join/CODE   (a page that opens f1party://join/CODE: the clickable link in Discord invites)
 //   POST /f1party/post       (group Discord invites: {key, kind, ...}; see postToDiscord)
+//   POST /f1party/plan/rsvp {id, secret, owner, plan, answer} -> {ok}   (plans ride on /people: plans in, plans out)
 //   POST /f1party/team/create {name, webhook} -> {key, name}   POST /f1party/team/info {key} -> {name}
 //   POST /f1party/group/invite {key} -> {url}   GET /f1party/group/TOKEN (page)   POST /f1party/group/redeem {token, id} -> {key}
 //   POST /f1party/team/rename|leave|invitefriend|kick {id, secret, key, ...}  (kick: the owner removes {member})
@@ -60,6 +61,7 @@ export default {
 				case "/friend/decline": return friendOp(req, env, "friendDecline");
 				case "/friend/remove": return friendOp(req, env, "unfriend");
 				case "/invite/send": return sendInvites(req, env);
+				case "/plan/rsvp": return planRsvp(req, env);
 			}
 		}
 		if (path === "/group/invite" && req.method === "POST") return groupInvite(req, env, url.origin);
@@ -287,6 +289,7 @@ export class Room extends DurableObject<Env> {
 	//   inbox:<uid> [events]  friend made, party invite, team invite; handed over on the next presence call
 	//   fq:<to>:<from> <when>  a friend request to a teammate, until it's accepted or declined (30 days)
 	//   pic:u:<uid>, pic:t:<team>  {data} a profile picture / team logo (data URL); u.pic / team.logo hold its version
+	//   plans:<uid> [PlanRec]  that app's planned parties with the answers (RSVP) of friends and teammates
 	// Caps keep keys and links from being guessed or farmed.
 	private async people(cmd: any): Promise<Response> {
 		const now = Date.now();
@@ -417,7 +420,19 @@ export class Room extends DurableObject<Env> {
 				}
 				m.teams = teams;
 				await saveMe();
-				if (seenChange) this.poke(await watchers(cmd.uid, m));
+				// your planned parties: answers stay with a plan that stays; a plan that's gone is cancelled
+				let planChange = false;
+				if (Array.isArray(cmd.plans)) {
+					const old = (await st.get<PlanRec[]>("plans:" + cmd.uid)) || [];
+					const next: PlanRec[] = (cmd.plans as PlanIn[]).map((p) => ({ ...p, rsvp: old.find((o) => o.id === p.id)?.rsvp || {} }));
+					const bare = (l: PlanRec[]) => JSON.stringify(l.map(({ rsvp, ...p }) => p));
+					if (bare(old) !== bare(next)) {
+						planChange = true;
+						if (next.length) await st.put("plans:" + cmd.uid, next);
+						else await st.delete("plans:" + cmd.uid);
+					}
+				}
+				if (seenChange || planChange) this.poke(await watchers(cmd.uid, m));
 				for (const tid of teamChange) this.poke(await teamPeople(tid, cmd.uid));
 
 				const people = new Map<string, any>();
@@ -455,7 +470,29 @@ export class Room extends DurableObject<Env> {
 				for (const p of people.values()) if (!p.friend && (await st.get("fq:" + p.id + ":" + cmd.uid)) !== undefined) p.asked = true;
 				const events = (await st.get<object[]>("inbox:" + cmd.uid)) || [];
 				if (events.length) await st.delete("inbox:" + cmd.uid);
-				return Response.json({ people: [...people.values()], teams: teamsOut, inbox: events, removed, requests, me: { pic: m.pic } });
+				// planned parties you're invited to (your friends' and teammates') and your own, with every answer
+				const plans = [];
+				for (const [oid, oname] of [[cmd.uid, m.name], ...[...people.values()].map((p) => [p.id, p.name])]) {
+					for (const p of (await st.get<PlanRec[]>("plans:" + oid)) || []) {
+						if (p.at * 1000 < now - 6 * 3600_000) continue;
+						plans.push({ id: p.id, owner: oid, ownerName: oname, mine: oid === cmd.uid, title: p.title, at: p.at, code: p.code, replay: p.replay, session: p.session,
+							rsvp: Object.entries(p.rsvp).map(([id, r]) => ({ id, name: r.name, a: r.a, me: id === cmd.uid })) });
+					}
+				}
+				return Response.json({ people: [...people.values()], teams: teamsOut, inbox: events, removed, requests, me: { pic: m.pic }, plans });
+			}
+			case "planRsvp": { // only friends and teammates of whoever planned it (they're the invited ones)
+				if (cmd.owner !== cmd.uid && !(await mutual(m, cmd.uid, cmd.owner)) && !(await sharesTeam(m, cmd.owner))) return err("You're not invited to this party", 403);
+				if (!(await cap("rsvp:" + cmd.uid, 60, 3600_000))) return err("Too many answers this hour", 429);
+				const list = (await st.get<PlanRec[]>("plans:" + cmd.owner)) || [];
+				const p = list.find((x) => x.id === cmd.plan);
+				if (!p) return err("This party isn't planned anymore", 404);
+				if (cmd.answer) p.rsvp[cmd.uid] = { a: cmd.answer, name: m.name };
+				else delete p.rsvp[cmd.uid];
+				await st.put("plans:" + cmd.owner, list);
+				const owner = await user(cmd.owner);
+				this.poke([cmd.owner, ...(owner ? await watchers(cmd.owner, owner) : [])]);
+				return Response.json({ ok: true });
 			}
 			case "setPic": { // your own profile picture ("" removes it)
 				if (!(await cap("pic:" + cmd.uid, 30, 86400_000))) return err("Too many picture changes today", 429);
@@ -651,6 +688,8 @@ function sameKey(a: string, b: string): boolean {
 
 type Team = { id: string; name: string; webhook: string; key: string };
 type TeamRec = { name: string; webhook: string; key: string; created: number; owner?: string; members?: Record<string, number>; banned?: Record<string, number>; logo?: string };
+type PlanIn = { id: string; title: string; at: number; code: string; replay: boolean; session: number };
+type PlanRec = PlanIn & { rsvp: Record<string, { a: string; name: string }> };
 type User = { secret: string; name: string; status?: any; seen: number; friends: string[]; teams: string[]; pic?: string };
 const groupRoom = (env: Env) => env.ROOMS.get(env.ROOMS.idFromName("__group"));
 const groupCmd = (env: Env, cmd: object) => groupRoom(env).fetch("https://room/internal/group", { method: "POST", body: JSON.stringify(cmd) });
@@ -721,7 +760,7 @@ async function people(req: Request, env: Env): Promise<Response> {
 		const t = await teamByKey(env, key);
 		if (t) { teams.push(t.id); keyOf.set(t.id, String(key)); } else lost.push(String(key));
 	}
-	const res = await groupCmd(env, { op: "presence", ...who(body), status: cleanStatus(body.status), friends, teams });
+	const res = await groupCmd(env, { op: "presence", ...who(body), status: cleanStatus(body.status), friends, teams, plans: cleanPlans(body.plans) });
 	if (!res.ok) return forward(res);
 	const { removed, ...out } = (await res.json()) as { removed?: string[] };
 	for (const id of removed || []) if (keyOf.has(id)) lost.push(keyOf.get(id)!);
@@ -786,6 +825,26 @@ async function friendOp(req: Request, env: Env, op: string): Promise<Response> {
 	const to = String(body?.to || "");
 	if (!/^[0-9a-f]{12}$/.test(to)) return new Response("Bad request", { status: 400 });
 	return forward(await groupCmd(env, { op, ...who(body), to }));
+}
+
+// Your planned parties as the app sends them on each check-in (#24); undefined from apps without plans support,
+// so their plans on the relay stay as they are.
+function cleanPlans(v: any): PlanIn[] | undefined {
+	if (!Array.isArray(v)) return undefined;
+	const now = Date.now() / 1000;
+	return v.slice(0, 10).filter((p) => p && /^[A-Za-z0-9]{4,12}$/.test(p.id) && CODE_RE.test(String(p.code || "").toUpperCase()) &&
+		typeof p.at === "number" && Number.isFinite(p.at) && Math.abs(p.at - now) < 366 * 86400)
+		.map((p) => ({ id: p.id, title: clean(p.title, 80), at: Math.round(p.at), code: String(p.code).toUpperCase(), replay: !!p.replay,
+			session: Number.isInteger(p.session) && p.session > 0 && p.session < 1e9 ? p.session : 0 }));
+}
+
+// RSVP to a friend's or teammate's planned party: going, maybe, no, or "" to take your answer back (#24).
+async function planRsvp(req: Request, env: Env): Promise<Response> {
+	const body = await readJSON(req);
+	const owner = String(body?.owner || ""), plan = String(body?.plan || ""), answer = String(body?.answer ?? "");
+	if (!/^[0-9a-f]{12}$/.test(owner) || !/^[A-Za-z0-9]{4,12}$/.test(plan) || !["going", "maybe", "no", ""].includes(answer))
+		return new Response("Bad request", { status: 400 });
+	return forward(await groupCmd(env, { op: "planRsvp", ...who(body), owner, plan, answer }));
 }
 
 async function sendInvites(req: Request, env: Env): Promise<Response> {

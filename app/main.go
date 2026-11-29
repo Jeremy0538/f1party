@@ -664,6 +664,16 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 		writeJSON(w, map[string]bool{"on": ToggleNotify(in.Session)})
 	})
 	// Friends: ask someone in the party (or accept their request), the list, remove one.
+	// RSVP to a planned party (#24): going, maybe, no, or "" to take it back
+	mux.HandleFunc("POST /api/plan/rsvp", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Owner, Plan, Answer string }
+		json.NewDecoder(r.Body).Decode(&in)
+		if err := party.planAnswer(in.Owner, in.Plan, in.Answer); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	})
 	mux.HandleFunc("POST /api/friend/ask", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ ID string }
 		json.NewDecoder(r.Body).Decode(&in)

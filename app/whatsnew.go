@@ -13,6 +13,7 @@ type newsItem struct {
 }
 
 var whatsNew = []newsItem{
+	{"1.19.0", "Planned parties show up in your friends' and teammates' calendar: they answer Going, Maybe or Not going, and everyone invited sees who comes. Answering never stops anyone from joining.", ""},
 	{"1.19.0", "Settings → System check looks whether MultiViewer, the F1 Party server, F1 TV, Stream Deck, Ultimate F1 Viewer, Hue and Discord are there and answer, and says what to do when one isn't. It only looks: nothing starts or gets sent.", "check"},
 	{"1.18.0", "A planned live party waits for F1 TV's session stream when it opens five minutes early (during the pre-show), and opens it as soon as it goes live, so you see the F1 intro.", ""},
 	{"1.18.0", "The party list shows how far each guest is ahead or behind the host, also while they sync; a ? means no news from them for a few seconds.", ""},

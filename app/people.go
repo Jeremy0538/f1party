@@ -118,7 +118,46 @@ type peopleState struct {
 	news        []PeopleNews    // short messages for the window (someone accepted, unfriended, removed you)
 	online      bool            // the last check-in worked
 	checked     int64           // unix ms of the last answer
+	plans       []SharedPlan    // planned parties: yours and your friends' and teammates', with the answers (#24)
 	poke        chan struct{}
+}
+
+// SharedPlan: a planned party as the relay shows it to its invited (the planner's friends and teammates).
+type SharedPlan struct {
+	ID        string       `json:"id"`
+	Owner     string       `json:"owner"`
+	OwnerName string       `json:"ownerName"`
+	Mine      bool         `json:"mine,omitempty"`
+	Title     string       `json:"title"`
+	At        int64        `json:"at"`
+	Code      string       `json:"code"`
+	Replay    bool         `json:"replay,omitempty"`
+	Session   int          `json:"session"`
+	RSVP      []PlanAnswer `json:"rsvp"`
+}
+
+type PlanAnswer struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	A    string `json:"a"` // going | maybe | no
+	Me   bool   `json:"me,omitempty"`
+}
+
+// planAnswer: answer a planned party ("" takes it back), then check in so everyone's list is right.
+func (p *Party) planAnswer(owner, plan, answer string) error {
+	var ok struct{ OK bool }
+	if err := relayJSON("/plan/rsvp", with(me(), "owner", owner, "plan", plan, "answer", answer), &ok); err != nil {
+		return err
+	}
+	p.checkPeople()
+	return nil
+}
+
+// sharedPlans: a copy of the planned parties for the calendar.
+func sharedPlans() []SharedPlan {
+	peopleNow.mu.Lock()
+	defer peopleNow.mu.Unlock()
+	return slices.Clone(peopleNow.plans)
 }
 
 var peopleNow = &peopleState{poke: make(chan struct{}, 1)}
@@ -241,7 +280,12 @@ func (p *Party) checkPeople() {
 	for _, t := range c.Teams {
 		teams = append(teams, t.Key)
 	}
+	plans := []map[string]any{} // never null: an empty list cancels plans on the relay
+	for _, pl := range c.Plans {
+		plans = append(plans, map[string]any{"id": pl.ID, "title": pl.Title, "at": pl.At, "code": pl.Code, "replay": pl.Replay, "session": pl.Session})
+	}
 	var r struct {
+		Plans    []SharedPlan
 		People   []Person
 		Teams    []TeamInfo
 		Inbox    []map[string]any
@@ -249,12 +293,13 @@ func (p *Party) checkPeople() {
 		Lost     []string
 		Me       *struct{ Pic string } // a relay with pictures: which one it has of you
 	}
-	err := relayJSON("/people", with(me(), "status", myStatus(p), "friends", friends, "teams", teams), &r)
+	err := relayJSON("/people", with(me(), "status", myStatus(p), "friends", friends, "teams", teams, "plans", plans), &r)
 	peopleNow.mu.Lock()
 	peopleNow.online = err == nil
 	var newReqs []FriendRequest
 	if err == nil {
 		peopleNow.people, peopleNow.teams, peopleNow.checked = r.People, r.Teams, time.Now().UnixMilli()
+		peopleNow.plans = r.Plans
 		peopleNow.requests = slices.DeleteFunc(r.Requests, func(q FriendRequest) bool { return isFriend(c.Friends, q.ID) })
 		if peopleNow.requestSeen == nil {
 			peopleNow.requestSeen = map[string]bool{}

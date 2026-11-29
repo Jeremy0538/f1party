@@ -470,6 +470,9 @@ type CalRow struct {
 	CalSession
 	Status string `json:"status"` // "done", "live", "soon"
 	Plan   *plan  `json:"plan,omitempty"`
+	// RSVP: the answers to your plan; Shared: friends' and teammates' planned parties for this session (#24)
+	RSVP   []PlanAnswer `json:"rsvp,omitempty"`
+	Shared []SharedPlan `json:"shared,omitempty"`
 	Bell   bool   `json:"bell,omitempty"` // a notification 15 minutes before (by the setting, or its own bell)
 	Auto   bool   `json:"auto,omitempty"` // on by the calendar's setting (the bell itself can't turn it off)
 }
@@ -536,7 +539,18 @@ func calendarWeekend(meeting int) (*CalendarWeekend, error) {
 	calendar.Unlock()
 	cfg := loadConfig()
 	plans := cfg.Plans
+	shared := sharedPlans()
 	for i := range w.Sessions {
+		for _, sp := range shared {
+			if sp.Session != w.Sessions[i].Key {
+				continue
+			}
+			if sp.Mine {
+				w.Sessions[i].RSVP = sp.RSVP
+			} else {
+				w.Sessions[i].Shared = append(w.Sessions[i].Shared, sp)
+			}
+		}
 		r := &w.Sessions[i]
 		r.Bell = notifies(cfg, r.CalSession)
 		r.Auto = notifiesBySetting(cfg.Notify, r.CalSession)
@@ -793,6 +807,7 @@ func Plan(key int, at int64, name string) (*plan, error) {
 		}
 		c.Plans = append(keep, *pl)
 	})
+	pokePeople() // friends and teammates see it (and can answer) right away
 	return pl, nil
 }
 
@@ -806,6 +821,7 @@ func Unplan(id string) {
 		}
 		c.Plans = keep
 	})
+	pokePeople() // gone for the invited too
 }
 
 // announcePlan: "🗓️ Stan plans an F1 Party · 2026 Abu Dhabi GP · Race (replay) · Sunday 20:00 (in 3 days)".
