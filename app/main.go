@@ -594,6 +594,19 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 			return
 		}
 		c := loadConfig()
+		// a guest sees what the host planned for the party (not their own plans) and their own proposal
+		if st := party.Snapshot(); st.Mode == "guest" {
+			for i := range wk.Sessions {
+				x := &wk.Sessions[i]
+				x.Plan = nil
+				for _, hp := range st.Plans {
+					if hp.Session == x.Key {
+						x.Plan = &plan{Session: hp.Session, Title: hp.Title, At: hp.At, Replay: hp.Replay, ByHost: true}
+					}
+				}
+				x.Proposed = st.Proposed != nil && st.Proposed.Session == x.Key
+			}
+		}
 		writeJSON(w, map[string]any{"weekend": wk, "webhookSet": c.Webhook != "", "notify": c.Notify, "leads": notifyLeads(c),
 			"notifications": sendNotification != nil})
 	})
@@ -628,12 +641,35 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 			At      int64
 		}
 		json.NewDecoder(r.Body).Decode(&in)
-		pl, err := Plan(in.Session, in.At, cleanName(loadConfig().Name))
+		// Only the host plans for a party: a guest proposes it to the host (planparty.go).
+		st := party.Snapshot()
+		if st.Mode == "guest" {
+			if err := party.Propose(in.Session, in.At); err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			writeJSON(w, map[string]bool{"proposed": true})
+			return
+		}
+		code := ""
+		if st.Mode == "host" {
+			code = st.Code // the party you host now: its guests come along when it starts
+		}
+		pl, err := Plan(in.Session, in.At, cleanName(loadConfig().Name), code)
 		if err != nil {
 			http.Error(w, err.Error(), 400)
 			return
 		}
 		writeJSON(w, pl)
+	})
+	// The host plans a guest's proposal, or turns it down.
+	mux.HandleFunc("POST /api/proposal", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Key    string
+			Accept bool
+		}
+		json.NewDecoder(r.Body).Decode(&in)
+		replyErr(w, party.AnswerProposal(in.Key, in.Accept))
 	})
 	mux.HandleFunc("POST /api/calendar/notify", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Mode string }

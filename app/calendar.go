@@ -50,6 +50,7 @@ type plan struct {
 	Code      string `json:"code"`
 	Announced bool   `json:"announced,omitempty"`
 	Reminded  bool   `json:"reminded,omitempty"`
+	ByHost    bool   `json:"byHost,omitempty"` // guest: the party's host planned it (shown, not kept)
 }
 
 var calendar struct {
@@ -470,6 +471,8 @@ type CalRow struct {
 	CalSession
 	Status string `json:"status"` // "done", "live", "soon"
 	Plan   *plan  `json:"plan,omitempty"`
+	// Proposed (guest): you proposed this session to the host; it waits for the host's answer.
+	Proposed bool `json:"proposed,omitempty"`
 	Bell   bool   `json:"bell,omitempty"` // a notification 15 minutes before (by the setting, or its own bell)
 	Auto   bool   `json:"auto,omitempty"` // on by the calendar's setting (the bell itself can't turn it off)
 }
@@ -787,26 +790,38 @@ func (p *Party) jumpWhenLoaded(contentID, to string) {
 	p.SetNote("Session open. Start −1 min needs a setup with live timing")
 }
 
+// planWhen: when a planned party for this session starts: live at its start (at = 0, before the session), or
+// a replay at the time you picked (unix seconds, after the session has ended).
+func planWhen(s CalSession, at int64) (int64, bool, error) {
+	if time.Now().Before(s.Start) && at == 0 {
+		return s.Start.Unix(), false, nil
+	}
+	if at == 0 {
+		return 0, false, errors.New("pick a time for the replay")
+	}
+	if time.Unix(at, 0).Before(time.Now().Add(-time.Minute)) {
+		return 0, false, errors.New("that time has passed")
+	}
+	if time.Unix(at, 0).Before(s.End) {
+		return 0, false, errors.New("pick a time after the session has ended")
+	}
+	return at, true, nil
+}
+
 // Plan a watch party for a session: live at its start, or a replay at a time you pick (at = unix seconds).
-func Plan(key int, at int64, name string) (*plan, error) {
+// code: the party you host now (its guests come along when it starts), or "" for a new party.
+func Plan(key int, at int64, name, code string) (*plan, error) {
 	s, m, ok := calSession(key)
 	if !ok {
 		return nil, errors.New("unknown session")
 	}
-	pl := &plan{ID: newCode(), Session: s.Key, Meeting: s.Meeting, Title: sessionTitle(s, m), Type: s.Type, Code: newCode()}
-	if time.Now().Before(s.Start) && at == 0 {
-		pl.At = s.Start.Unix()
-	} else {
-		if at == 0 {
-			return nil, errors.New("pick a time for the replay")
-		}
-		if time.Unix(at, 0).Before(time.Now().Add(-time.Minute)) {
-			return nil, errors.New("that time has passed")
-		}
-		if time.Unix(at, 0).Before(s.End) {
-			return nil, errors.New("pick a time after the session has ended")
-		}
-		pl.At, pl.Replay = at, true
+	if code == "" {
+		code = newCode()
+	}
+	pl := &plan{ID: newCode(), Session: s.Key, Meeting: s.Meeting, Title: sessionTitle(s, m), Type: s.Type, Code: code}
+	var err error
+	if pl.At, pl.Replay, err = planWhen(s, at); err != nil {
+		return nil, err
 	}
 	if len(discordDests()) > 0 {
 		if err := toAllDests(func(d string) error { return announcePlan(d, name, pl) }); err != nil {
@@ -950,10 +965,13 @@ func (p *Party) waitLiveStream(s CalSession, code string) (string, bool) {
 	}
 }
 
-// startPlan hosts the planned party with its code, posts "starting now" and opens the session.
+// startPlan hosts the planned party with its code, posts "starting now" and opens the session. Hosting a
+// party already (planned from it, or another one): that party switches to the session, guests and all.
 func (p *Party) startPlan(pl plan, c config) {
-	if s := p.Snapshot(); s.Mode != "idle" && s.Code != pl.Code {
-		p.SetNote("Planned party " + pl.Title + " skipped: you're in another party")
+	if s := p.Snapshot(); s.Mode == "host" {
+		pl.Code = s.Code
+	} else if s.Mode != "idle" && s.Code != pl.Code {
+		p.SetNote("Planned party " + pl.Title + " skipped: you're a guest in another party")
 		return
 	}
 	s, _, ok := calSession(pl.Session)
