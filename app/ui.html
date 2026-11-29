@@ -306,6 +306,8 @@
 	.gface .t { position:relative; display:grid; place-items:center; min-width:0; min-height:0; overflow:hidden; font:600 9px/1 var(--ui); color:#fff; }
 	.gface .t img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
 	.planrow.whowrap { padding:2px 0 4px; }
+	.planrow.propose { padding:6px 0 2px 54px; border-top:1px solid var(--line); }
+	.planrow.propose .plantxt b { color:var(--text); font-weight:600; }
 	.whobox { flex:1; min-width:0; background:rgba(255,255,255,.025); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
 	.whohead { display:flex; align-items:center; justify-content:space-between; gap:10px; padding-bottom:10px; margin-bottom:10px; border-bottom:1px solid var(--line); font-size:12px; color:var(--dim); }
 	.whohead .seg { display:flex; gap:4px; }
@@ -1575,6 +1577,9 @@ async function refresh() {
 	// friends, teams or invites changed (the relay pokes F1 Party): fetch them now, not at the next 5 s refresh
 	if (s.peopleVer !== peopleVerSeen) { peopleVerSeen = s.peopleVer; refreshDiscord(); if (tab === "cal") refreshCal(); }
 	const hadReqs = friendRequests().length; members = s.mode !== "idle" ? s.members || [] : [];
+	// the guests' proposals (host): shown in the calendar too; a new one redraws it
+	const props = JSON.stringify(s.mode === "host" ? s.proposals || [] : []);
+	if (props !== JSON.stringify(hostProps)) { hostProps = JSON.parse(props); refreshCal(); }
 	if (hadReqs || friendRequests().length) renderPeople();
 	savedName = s.name || ""; $("asname").textContent = savedName || "Guest"; myPicV = s.pic || "";
 	if ($("asav").dataset.for !== (savedName || "Guest") + "|" + myPicV) {
@@ -2345,6 +2350,7 @@ async function calAct(path, body) {
 	refreshCal();
 }
 
+let hostProps = []; // host: the guests' open proposals (from the status)
 const openWho = new Set(); // planned parties whose "who's coming" row is open (session key : plan)
 // One round picture of who's going: one person whole, two side by side, three as a half and two quarters,
 // four or more as quarters (the first four; the number next to it says how many).
@@ -2456,6 +2462,17 @@ async function refreshCal() {
 			box.append(cols);
 			return el("div", { className: "planrow whowrap" }, box);
 		};
+		// host: a guest proposes this session; plan it or turn it down right here
+		if (hosting && !own) for (const pr of hostProps.filter((p) => p.session === x.key)) {
+			const answer = async (accept) => {
+				try { await post("/api/proposal", { key: pr.key, accept }); } catch (e) { $("calerr").textContent = e.message; }
+				refresh(); refreshCal();
+			};
+			planRows.push(el("div", { className: "planrow propose" },
+				el("span", { className: "plantxt" }, el("b", { textContent: pr.name }), " proposes it" + (pr.replay ? " · replay " + whenFmt.format(new Date(pr.at * 1000)) : " · live")),
+				btn("Plan", "Plan it for this party: everyone in it comes along when it starts", () => answer(true), "small primary"),
+				btn("No", "Turn the proposal down", () => answer(false), "small")));
+		}
 		const planWord = guest ? "Propose" : "Plan";
 		const plannedAlready = !!x.plan || shared.length > 0; // a guest doesn't propose what is planned already
 		if (own) {

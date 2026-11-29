@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // PartyPlan: a planned session as the host shows it to the party.
@@ -111,6 +112,22 @@ func (p *Party) hostProposals() {
 		out = append(out, Proposal{Key: m.ID + "." + n, Name: m.Name, Session: key, Title: sessionTitle(s, mt), At: at, Replay: replay})
 	}
 	p.set(func(s *Status) { s.Proposals = out })
+	// a new proposal: a notification, so the host sees it also with the window closed
+	for _, x := range out {
+		p.mu.Lock()
+		seen := p.propSeen[x.Key]
+		if p.propSeen != nil {
+			p.propSeen[x.Key] = true
+		}
+		p.mu.Unlock()
+		if !seen && sendNotification != nil {
+			what := "live"
+			if x.Replay {
+				what = "replay " + time.Unix(x.At, 0).Format("Mon 15:04")
+			}
+			go sendNotification(x.Name+" proposes "+x.Title, "For your party ("+what+"). Plan it or turn it down in the calendar.")
+		}
+	}
 }
 
 // AnswerProposal (host): plan a guest's proposal for this party, or turn it down.

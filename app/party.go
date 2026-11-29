@@ -140,6 +140,7 @@ type Party struct {
 	reqN          int               // guest: request counter
 	proposed      *PartyPlan        // guest: the proposal in req, for the window
 	planDone      []string          // host: proposals answered (planned or turned down)
+	propSeen      map[string]bool   // host: proposals a notification went out for
 	hostSince     time.Time         // when this app started hosting this party
 	hostOffAt     time.Time         // guest: since when the host has been offline
 	switches      switchLimit       // guest: how often the host changed the session lately (spam guard)
@@ -336,7 +337,7 @@ func (p *Party) Start(mode, code, name string) {
 	p.samples, p.host = nil, nil
 	p.ended, p.skip, p.handover = false, "", ""
 	p.hostOffAt, p.countdownAt = time.Time{}, 0
-	p.hold, p.holdMV, p.req, p.proposed, p.planDone = false, false, "", nil, nil
+	p.hold, p.holdMV, p.req, p.proposed, p.planDone, p.propSeen = false, false, "", nil, nil, map[string]bool{}
 	p.hostSince = time.Time{}
 	p.rejoinHost = false
 	p.offers, p.askedSeen, p.declined = map[string]bool{}, map[string]bool{}, map[string]bool{}
