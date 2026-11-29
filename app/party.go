@@ -788,6 +788,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 		effAt       time.Time
 		effSteady   int
 		latencyCap  time.Time // give up waiting for it then
+		syncLater   bool      // a Sync to host came while it was still moving: done once it is there
 	)
 	// the previous guest loop puts its target latency back first, so this one doesn't take that as the original
 	done := make(chan struct{})
@@ -1188,6 +1189,14 @@ func (p *Party) guestLoop(ctx context.Context) {
 		}
 
 		live := host.Live || feed.State.Live
+		// a Sync to host while MultiViewer still moves to our last target: keep it until it is there
+		if live && liveTrack && latencyOK {
+			if force && latencyBusy {
+				force, syncLater = false, true
+			} else if syncLater && !latencyBusy {
+				force, syncLater = true, false
+			}
+		}
 		switch {
 		case ((force && math.Abs(d) > liveTol/2) || (auto && math.Abs(d) > liveTol && time.Now().After(settleUntil) && !pendingSync)) &&
 			live && liveTrack && latencyOK && !latencyBusy:
