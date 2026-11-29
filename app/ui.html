@@ -270,11 +270,12 @@
 	.sessions li.day span { font-size:11.5px; color:var(--dim); }
 	.sessions li.next { background:rgba(225,6,0,.07); border-color:rgba(225,6,0,.35); }
 	.sessions li.done .nm b, .sessions li.done .tm { color:var(--dim); }
-	.sessions .tm { width:42px; flex:none; font:600 13px/1 var(--num); font-variant-numeric:tabular-nums; }
+	.sessions .tm { width:42px; flex:none; font:600 13px/20px var(--num); font-variant-numeric:tabular-nums; position:relative; top:1.5px; } /* its digits sit high in the font */
 	.sessions .nm { flex:1; min-width:48px; }
-	.sessions .nm b { display:block; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+	.sessions .nm b { display:block; font-weight:600; line-height:20px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 	.sessions .nm span { font-size:12px; color:var(--dim); font-variant-numeric:tabular-nums; }
 	.sessions .st { font-size:12px; color:var(--dim); white-space:nowrap; font-variant-numeric:tabular-nums; }
+	.sessions li:not(.open) .st:empty { display:none; }
 	.sessions .st.live { color:var(--red-hi); font-weight:700; }
 	.sessions .st.planned { color:#7ee2a5; }
 	.sessions .acts { display:flex; gap:6px; flex:none; }
@@ -2492,7 +2493,7 @@ async function refreshCal() {
 			if (notifyOK) acts.append(bell(x));
 			if (!(guest && plannedAlready)) acts.append(btn(planWord, guest ? "Propose the live session to the host, who plans it for the party" : hosting ? "Plan the live session for this party: everyone in it comes along when it starts" : "Plan a party for the live session: announced in Discord, a reminder 15 minutes before, and the party starts on its own", () => calAct("/api/calendar/plan", { session: x.key })));
 		} else {
-			st.textContent = "Replay";
+			st.textContent = ""; // over: the grey row says so, its buttons say what you can do
 			const wb = btn(hosting ? pickWord : "Watch", guest ? "Only the host picks the party's session" : hosting ? (pickWord === "Switch" ? "The whole party switches to this replay, from a minute before the start" : "The whole party watches this replay, from a minute before the start") : "Host a party on the replay now, from a minute before the start", () => calAct("/api/calendar/watch", { session: x.key }));
 			wb.disabled = guest;
 			acts.append(wb);
