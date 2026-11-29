@@ -1181,6 +1181,9 @@ func (p *Party) guestLoop(ctx context.Context) {
 			drift = &d // live without timing: positions differ per computer, so no number rather than a wrong one
 		}
 
+		if syncLater && (!latencyBusy || !liveTrack || !latencyOK) {
+			force, syncLater = true, false
+		}
 		// mirror pause / play (not while a live hold is pausing us on purpose)
 		// (auto-sync off: only "Sync to host" does it)
 		if (auto || force) && resumeAt.IsZero() && feed.State.Paused != host.Paused {
@@ -1189,13 +1192,10 @@ func (p *Party) guestLoop(ctx context.Context) {
 		}
 
 		live := host.Live || feed.State.Live
-		// a Sync to host while MultiViewer still moves to our last target: keep it until it is there
-		if live && liveTrack && latencyOK {
-			if force && latencyBusy {
-				force, syncLater = false, true
-			} else if syncLater && !latencyBusy {
-				force, syncLater = true, false
-			}
+		// a Sync to host while MultiViewer still moves to our last target: kept until it is there (taken up
+		// again before the pause/play mirror above, so that one runs with it)
+		if live && liveTrack && latencyOK && force && latencyBusy {
+			force, syncLater = false, true
 		}
 		switch {
 		case ((force && math.Abs(d) > liveTol/2) || (auto && math.Abs(d) > liveTol && time.Now().After(settleUntil) && !pendingSync)) &&
