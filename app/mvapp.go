@@ -415,7 +415,7 @@ const probeJS = `(() => {` + findSessionProps + `
 // restoreJS: opens setup __NAME__ for the session page's content. Returns "ok", "no-setup", "no-session",
 // "no-api" or "error: …".
 const restoreJS = `(async () => {` + findSessionProps + `
-  const name = __NAME__, rest = __REST__, topTeams = __TOP__.map(t => t.toLowerCase()), keep = __KEEP__.map(t => t.toLowerCase());
+  const name = __NAME__, live = __LIVE__, rest = __REST__, topTeams = __TOP__.map(t => t.toLowerCase()), keep = __KEEP__.map(t => t.toLowerCase());
   if (!window.f1mv || !window.f1mv.setupManager) return 'no-api';
   const setups = await window.f1mv.setupManager.getSetups();
   const setup = (setups || []).find(s => (s.name || '').toLowerCase() === name.toLowerCase());
@@ -453,6 +453,20 @@ const restoreJS = `(async () => {` + findSessionProps + `
     for (const t of open)
       if (t.startsWith('f1.live-timing.') && !keep.has(t)) await window.f1mv.setupManager.closeWindowsOfType(t);
   } catch (e) { /* older MultiViewer: just open the setup */ }
+  // the fullscreen stream (F1 Live) opens right the first time: in its place on the main monitor (the right
+  // half's width at 16:9, at the bottom, so leaving fullscreen lands there), fullscreen, and always on top so
+  // the viewer's main window can never cover it
+  if (live) for (const w of copy.windows) {
+    if (w.type === 'f1tv.player' && w.windowState && w.windowState.isFullScreen) {
+      w.windowState.bounds = { ...w.windowState.bounds, ...live };
+      w.windowState.isAlwaysOnTop = true;
+    }
+  }
+  // where every stream of this setup belongs: F1 Party checks it afterwards (checkSetupPlayers)
+  window.__f1pExpected = JSON.stringify(copy.windows
+    .filter(w => w.type === 'f1tv.player' && w.windowState && w.windowState.bounds)
+    .map(w => ({ title: String((w.state && w.state.streamData && w.state.streamData.title) || ''),
+                 b: w.windowState.bounds, fs: !!w.windowState.isFullScreen })));
   try { await window.f1mv.setupManager.restoreSetup(copy, payload); }
   catch (e) { return 'error: ' + ((e && e.message) || e); }
   return 'ok';
@@ -471,6 +485,9 @@ func mvOpenSetup(name, contentID string) error { return mvOpenSetupRest(name, co
 // mvOpenSetupRest: mvOpenSetup with the best-of-the-rest drivers (best first) for the setup's other onboards.
 func mvOpenSetupRest(name, contentID string, rest []int) error {
 	toF1Desktop() // the setup's windows land on the F1 desktop when there is one
+	if !loadConfig().PlaceOff {
+		showAppsChecked(3) // step 1: MultiViewer (and the viewer) visible in their places before the streams
+	}
 	pages, err := cdpPages()
 	if err != nil {
 		return err
@@ -527,11 +544,20 @@ func mvOpenSetupRest(name, contentID string, rest []int) error {
 	}
 	topJSON, _ := json.Marshal(top)
 	keepJSON, _ := json.Marshal(keep)
-	js := strings.NewReplacer("__NAME__", string(nameJSON), "__REST__", string(restJSON), "__TOP__", string(topJSON),
+	liveJSON := []byte("null")
+	if c, ok := mainCornerDIP(); ok {
+		liveJSON, _ = json.Marshal(map[string]int{"x": int(c.X), "y": int(c.Y), "width": int(c.Width), "height": int(c.Height)})
+	}
+	js := strings.NewReplacer("__NAME__", string(nameJSON), "__LIVE__", string(liveJSON), "__REST__", string(restJSON), "__TOP__", string(topJSON),
 		"__KEEP__", string(keepJSON)).Replace(restoreJS)
+	expected := func() []expPlayer {
+		var out []expPlayer
+		_ = json.Unmarshal([]byte(cdpEvalString(page, "window.__f1pExpected || ''", 5*time.Second)), &out)
+		return out
+	}
 	v, err := cdpEval(page, js, 60*time.Second)
 	if errors.Is(err, context.DeadlineExceeded) {
-		afterSetup(name, contentID)
+		afterSetup(name, contentID, expected())
 		return nil // still opening windows; that carries on by itself
 	}
 	if err != nil {
@@ -541,7 +567,7 @@ func mvOpenSetupRest(name, contentID string, rest []int) error {
 	_ = json.Unmarshal(v, &r)
 	switch {
 	case r == "ok":
-		afterSetup(name, contentID)
+		afterSetup(name, contentID, expected())
 		return nil
 	case r == "no-setup":
 		return fmt.Errorf("MultiViewer has no setup called %q", name)

@@ -640,12 +640,38 @@ func (p *Party) openCalSession(s CalSession, contentID string) error {
 	if setup == setupStreamDeck {
 		return pluginOpen(sessionKind(s.Type+" "+s.Name), contentID)
 	}
-	if err := mvStart(); err != nil {
+	// The F1 desktop first: the apps' own windows open there too, not on the desktop you were on.
+	toF1Desktop()
+	// Ultimate F1 Viewer starts right away next to MultiViewer (its layout opens once the setup is up).
+	var uf1Wait sync.WaitGroup
+	if c := loadConfig(); !c.Uf1Off && uf1Installed() {
+		uf1Wait.Add(1)
+		go func() {
+			defer uf1Wait.Done()
+			if err := uf1Ensure(); err != nil {
+				log.Printf("ultimate f1 viewer: %v", err)
+			}
+		}()
+	}
+	// MultiViewer itself first, until its main window can open setups. Only "it answers" was too early:
+	// the setup then failed and just F1 Live opened, without the setup's other windows or the viewer.
+	if setup != "" {
+		err := mvStartReady()
+		if errors.Is(err, errNoDebug) {
+			if err = mvRestart(); err == nil {
+				err = mvStartReady()
+			}
+		}
+		if err != nil {
+			log.Printf("multiviewer: %v", err)
+		}
+	} else if err := mvStart(); err != nil {
 		return err
 	}
 	for i := 0; i < 40 && !mvRunning(); i++ {
 		time.Sleep(time.Second)
 	}
+	uf1Wait.Wait() // both apps up before the streams open (showAppsChecked places them first)
 	if contentID == "" {
 		id, err := f1tvLive(s)
 		if err != nil {
@@ -657,8 +683,13 @@ func (p *Party) openCalSession(s CalSession, contentID string) error {
 		return nil // open already
 	}
 	if setup != "" && mvDebugReady() {
-		if err := openChosenSetup(setup, contentID, s.Type+" "+s.Name); err == nil {
-			return nil
+		var err error
+		for i := 0; i < 3; i++ { // right after the start its setup manager can still be loading
+			if err = openChosenSetup(setup, contentID, s.Type+" "+s.Name); err == nil {
+				return nil
+			}
+			log.Printf("setup %q: %v", setup, err)
+			time.Sleep(3 * time.Second)
 		}
 	}
 	if _, err := playerCreate(contentID, mainTitle); err != nil {
