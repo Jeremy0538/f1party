@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"log"
 	"strings"
 	"time"
 )
@@ -169,10 +170,43 @@ func (p *Party) guestPlans() {
 	p.st.Plans = p.host.Plans
 	if p.proposed != nil {
 		if n, _, _, ok := parseProposal(p.req); ok && slices.Contains(p.host.PlanDone, p.id+"."+n) {
+			// answered: planned (the host's plans have it) → you're going, without answering it yourself
+			session := p.proposed.Session
+			if slices.ContainsFunc(p.host.Plans, func(x PartyPlan) bool { return x.Session == session }) {
+				hostID := ""
+				for _, m := range p.st.Members {
+					if m.Role == "host" {
+						hostID = m.ID
+					}
+				}
+				go p.goingToProposed(session, hostID)
+			}
 			p.proposed, p.req = nil, ""
 		}
 	}
 	p.st.Proposed = p.proposed
+}
+
+// goingToProposed (guest): the host planned your proposal; answer "going" for you once the plan reaches
+// you as a planned party of the host's (friends and teammates see those; it can take a moment).
+func (p *Party) goingToProposed(session int, hostID string) {
+	for range 12 {
+		pokePeople()
+		time.Sleep(10 * time.Second)
+		for _, sp := range sharedPlans() {
+			if sp.Session != session || sp.Mine || (hostID != "" && sp.Owner != hostID) {
+				continue
+			}
+			if slices.ContainsFunc(sp.RSVP, func(a PlanAnswer) bool { return a.Me && a.A != "" }) {
+				return // answered already
+			}
+			if err := p.planAnswer(sp.Owner, sp.ID, "going"); err != nil {
+				log.Printf("going to the proposed party: %v", err)
+				continue
+			}
+			return
+		}
+	}
 }
 
 // cleanPlans: what a host sent about its plans, checked like the rest of its state (cleanHostState).
