@@ -899,6 +899,26 @@ func (p *Party) runPlans() {
 	}
 }
 
+// waitLiveStream: the session's live stream on F1 TV, looked for every 10 s until it is there (at most until
+// 30 minutes after the start). Stops when you left the planned party meanwhile.
+func (p *Party) waitLiveStream(s CalSession, code string) (string, bool) {
+	for {
+		id, err := f1tvLive(s)
+		if err == nil {
+			return id, true
+		}
+		if time.Now().After(s.Start.Add(30 * time.Minute)) {
+			p.SetNote(err.Error())
+			return "", false
+		}
+		p.SetNote("Waiting for F1 TV to start the live stream…")
+		time.Sleep(10 * time.Second)
+		if st := p.Snapshot(); st.Mode != "host" || st.Code != code {
+			return "", false
+		}
+	}
+}
+
 // startPlan hosts the planned party with its code, posts "starting now" and opens the session.
 func (p *Party) startPlan(pl plan, c config) {
 	if s := p.Snapshot(); s.Mode != "idle" && s.Code != pl.Code {
@@ -930,6 +950,16 @@ func (p *Party) startPlan(pl plan, c config) {
 	}
 	go func() {
 		contentID := ""
+		if !pl.Replay {
+			// The party starts five minutes early, while F1 TV still shows the pre-session show as a stream of its
+			// own: the session's stream (with the F1 intro) goes live just before the start. Keep looking for it.
+			id, ok := p.waitLiveStream(s, pl.Code)
+			if !ok {
+				return
+			}
+			contentID = id
+			p.SetNote("Your planned party: " + pl.Title)
+		}
 		if pl.Replay {
 			id, err := f1tvReplay(s)
 			if err != nil {

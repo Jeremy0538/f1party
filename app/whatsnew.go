@@ -13,6 +13,7 @@ type newsItem struct {
 }
 
 var whatsNew = []newsItem{
+	{"1.18.0", "A planned live party waits for F1 TV's session stream when it opens five minutes early (during the pre-show), and opens it as soon as it goes live, so you see the F1 intro.", ""},
 	{"1.18.0", "The party list shows how far each guest is ahead or behind the host, also while they sync; a ? means no news from them for a few seconds.", ""},
 	{"1.18.0", "Only the host can skip: when a guest skips or rewinds, their stream goes back to the host's moment and the party carries on. Pause still works for everyone.", "sync"},
 	{"1.17.0", "Want to try new things before everyone else? Settings → Updates → Get test builds. Switch it off to go back to the normal release.", "updates"},
