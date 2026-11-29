@@ -1051,14 +1051,17 @@ func saveConfig(c config) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil && !errors.Is(err, os.ErrExist) {
 		return
 	}
-	// written next to it and then swapped in, so nobody ever reads a half-written file
+	// written next to it and then swapped in, so nobody ever reads a half-written file. Only you may read it:
+	// it holds the app's secret and the Discord webhooks (#22); an older file gets that too on its next save.
 	b, _ := json.Marshal(c)
 	tmp := p + ".tmp"
-	if os.WriteFile(tmp, b, 0o644) != nil {
+	os.Remove(tmp)
+	if os.WriteFile(tmp, b, 0o600) != nil {
 		return
 	}
 	if os.Rename(tmp, p) != nil { // the file held open for a moment (a virus scanner): write it in place
 		os.Remove(tmp)
-		_ = os.WriteFile(p, b, 0o644)
+		_ = os.WriteFile(p, b, 0o600)
+		_ = os.Chmod(p, 0o600)
 	}
 }

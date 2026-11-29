@@ -93,7 +93,12 @@ type Attachment = { role: "host" | "guest"; name: string; drift?: number; at?: n
 // the host is handing the party to
 type HostRec = { id: string; v: boolean; offAt?: number; handover?: string };
 
+// noCtl: no control characters in names and statuses other apps show.
+const noCtl = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "");
+
 export class Room extends DurableObject<Env> {
+	// messages per connection in the current 10 s (in memory: a woken object simply starts counting again)
+	private rates = new WeakMap<WebSocket, { from: number; n: number }>();
 	async fetch(req: Request): Promise<Response> {
 		const url = new URL(req.url);
 		if (url.pathname === "/internal/group") return this.people(await req.json());
@@ -105,7 +110,7 @@ export class Room extends DurableObject<Env> {
 		const verified = req.headers.get("x-f1p-verified") || "";
 		const raw = url.searchParams.get("name") || "Guest";
 		const cut = raw.lastIndexOf("#");
-		const name = (cut >= 0 ? raw.slice(0, cut) : raw).slice(0, 24) || "Guest";
+		const name = noCtl(cut >= 0 ? raw.slice(0, cut) : raw).slice(0, 24) || "Guest";
 		let id = verified;
 		if (!id && cut >= 0 && /^[0-9a-z]{4,16}$/.test(raw.slice(cut + 1))) id = raw.slice(cut + 1);
 		const pair = new WebSocketPair();
@@ -186,6 +191,13 @@ export class Room extends DurableObject<Env> {
 	async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
 		if ((ws.deserializeAttachment() as Attachment)?.people) return; // push lines only listen
 		if (typeof raw !== "string" || raw.length > 4096) return;
+		// at most 40 messages per 10 s per connection (an app sends a few a second at most); far more closes it
+		const now = Date.now(), r = this.rates.get(ws) || { from: now, n: 0 };
+		if (now - r.from > 10_000) { r.from = now; r.n = 0; }
+		r.n++;
+		this.rates.set(ws, r);
+		if (r.n > 200) { try { ws.close(4008, "Too many messages"); } catch {} return; }
+		if (r.n > 40) return;
 		let msg: any;
 		try { msg = JSON.parse(raw); } catch { return; }
 		const me = ws.deserializeAttachment() as Attachment;
@@ -208,7 +220,7 @@ export class Room extends DurableObject<Env> {
 				// a real number of seconds (#22) and when it came, so everyone can tell an old one (#25)
 				me.drift = typeof msg.drift === "number" && Number.isFinite(msg.drift) && Math.abs(msg.drift) < 86400 ? msg.drift : undefined;
 				me.at = Date.now();
-				me.status = typeof msg.status === "string" ? msg.status.slice(0, 64) : undefined;
+				me.status = typeof msg.status === "string" ? noCtl(msg.status).slice(0, 64) : undefined;
 				ws.serializeAttachment(me);
 				this.sendMembers();
 				break;
