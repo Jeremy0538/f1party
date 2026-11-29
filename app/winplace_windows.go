@@ -52,6 +52,7 @@ func wpMon(h uintptr) wpMonitor {
 // is made once and fills a package variable (every caller holds wpMu).
 var (
 	wpEnumOut    []wpWindow
+	wpEnumHidden bool // wpAllWindows: hidden windows too
 	wpEnumMons   []wpMonitor
 	wpWindowsCB  = syscall.NewCallback(wpWindowsEach)
 	wpMonitorsCB = syscall.NewCallback(func(h, dc, r, d uintptr) uintptr { wpEnumMons = append(wpEnumMons, wpMon(h)); return 1 })
@@ -65,7 +66,7 @@ func wpWindows() []wpWindow {
 	return out
 }
 func wpWindowsEach(h, _ uintptr) uintptr {
-	if wpCall("IsWindowVisible", h) == 0 {
+	if !wpEnumHidden && wpCall("IsWindowVisible", h) == 0 {
 		return 1
 	}
 	var pid uint32
@@ -302,3 +303,100 @@ func winBattleOnTop() {
 }
 
 // winPlacesSaved: whether a position is saved for MultiViewer and for Ultimate F1 Viewer.
+
+// ---------------------------------------------------------------- the app windows on the main monitor
+
+// wpAllWindows: every top-level window of MultiViewer and Ultimate F1 Viewer, hidden ones too (a hidden
+// MultiViewer main window is exactly what has to be shown).
+func wpAllWindows() []wpWindow {
+	wpEnumHidden = true
+	defer func() { wpEnumHidden = false }()
+	return wpWindows()
+}
+
+// wpShowAt shows a window (also a hidden or minimized one, without taking the focus) and puts its visible
+// part exactly on r. Returns whether it is visible there afterwards (within 4 px).
+func wpShowAt(h uintptr, r wpRect) bool {
+	if wpCall("IsIconic", h) != 0 {
+		wpCall("ShowWindow", h, 4) // SW_SHOWNOACTIVATE also restores
+		wpCall("ShowWindow", h, 9) // SW_RESTORE
+	} else if wpCall("IsWindowVisible", h) == 0 {
+		wpCall("ShowWindow", h, 4)
+	}
+	var p wpPlacement
+	p.Length = uint32(unsafe.Sizeof(p))
+	if wpCall("GetWindowPlacement", h, uintptr(unsafe.Pointer(&p))) != 0 && p.Show == 3 {
+		wpCall("ShowWindow", h, 9) // maximized: back to normal first, else the size can't be set
+	}
+	measure := func() (outer, vis wpRect) {
+		wpCall("GetWindowRect", h, uintptr(unsafe.Pointer(&outer)))
+		vis = outer
+		wpDwm.NewProc("DwmGetWindowAttribute").Call(h, 9, uintptr(unsafe.Pointer(&vis)), unsafe.Sizeof(vis))
+		return
+	}
+	near := func(a, b wpRect) bool {
+		d := func(x, y int32) bool { return x-y <= 4 && y-x <= 4 }
+		return d(a.L, b.L) && d(a.T, b.T) && d(a.R, b.R) && d(a.B, b.B)
+	}
+	for i := 0; i < 3; i++ {
+		outer, vis := measure()
+		if near(vis, r) && wpCall("IsWindowVisible", h) != 0 {
+			return true
+		}
+		// the invisible resize border around the visible part stays the same
+		x, y := r.L-(vis.L-outer.L), r.T-(vis.T-outer.T)
+		w := (r.R - r.L) + (vis.L - outer.L) + (outer.R - vis.R)
+		hh := (r.B - r.T) + (vis.T - outer.T) + (outer.B - vis.B)
+		wpCall("SetWindowPos", h, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(hh), 0x14) // NOZORDER|NOACTIVATE
+	}
+	_, vis := measure()
+	return near(vis, r) && wpCall("IsWindowVisible", h) != 0
+}
+
+// winShowApps shows MultiViewer's main window on the left half of the main monitor and Ultimate F1 Viewer's
+// main window on the right above F1 Live's place, and checks that they are there. mvMain is the main window's title
+// ("" = any MultiViewer window that is no player, Live Timing or overlay). The results: found and in place.
+func winShowApps(mvMain string) (mvOK, uf1OK bool) {
+	wpMu.Lock()
+	defer wpMu.Unlock()
+	done := wpDPI()
+	defer done()
+	m := wpMon(wpCall("MonitorFromPoint", 0, 1)) // (0,0) is on the main monitor; 1 = default to the primary
+	wk := m.Work
+	midX, midY := wk.L+(wk.R-wk.L)/2, wk.T+(wk.B-wk.T)/2
+	left := wpRect{wk.L, wk.T, midX, wk.B}
+	// above F1 Live, which takes the right half's width at 16:9 at the bottom: the viewer gets the rest
+	liveH := (wk.R - midX) * 9 / 16
+	topRight := wpRect{midX, wk.T, wk.R, wk.B - liveH}
+	if wk.B-liveH-wk.T < 200 {
+		topRight = wpRect{midX, wk.T, wk.R, midY}
+	}
+	titles, _ := wpTitles()
+	for _, w := range wpAllWindows() {
+		switch {
+		case w.exe == "multiviewer.exe" && !mvOK:
+			if (mvMain != "" && w.title == mvMain) || (mvMain == "" && w.title != "" && wpMainTitle(true, w.title, titles) &&
+				!wpTimingTitle(w.title)) {
+				mvOK = wpShowAt(w.h, left)
+			}
+		case w.exe == "ultimate-f1viewer-with-f1mv.exe" && !uf1OK && w.title == "Ultimate Formula 1 Viewer":
+			// the viewer draws a 2 px border of its own inside its window (left, right, bottom; winTidy knows
+			// it too): the window that much bigger, so its content meets MultiViewer and F1 Live without a seam
+			r := topRight
+			r.L, r.R, r.B = r.L-2, r.R+2, r.B+2
+			uf1OK = wpShowAt(w.h, r)
+		}
+	}
+	return mvOK, uf1OK
+}
+
+// wpTimingTitle: one of MultiViewer's Live Timing windows (their titles don't say "Live Timing").
+func wpTimingTitle(t string) bool {
+	for _, s := range []string{"Live Timing", "Tyre Stints", "Race Control", "Race Trace", "Track Limits", "Investigations",
+		"Track Map", "Driver Tracker", "Timing", "Weather", "Lap Chart", "Team Radio", "Data Channels", "Championship"} {
+		if strings.Contains(t, s) {
+			return true
+		}
+	}
+	return false
+}

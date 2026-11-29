@@ -50,6 +50,7 @@ type plan struct {
 	Code      string `json:"code"`
 	Announced bool   `json:"announced,omitempty"`
 	Reminded  bool   `json:"reminded,omitempty"`
+	ByHost    bool   `json:"byHost,omitempty"` // guest: the party's host planned it (shown, not kept)
 }
 
 var calendar struct {
@@ -473,8 +474,10 @@ type CalRow struct {
 	// RSVP: the answers to your plan; Shared: friends' and teammates' planned parties for this session (#24)
 	RSVP   []PlanAnswer `json:"rsvp,omitempty"`
 	Shared []SharedPlan `json:"shared,omitempty"`
-	Bell   bool   `json:"bell,omitempty"` // a notification 15 minutes before (by the setting, or its own bell)
-	Auto   bool   `json:"auto,omitempty"` // on by the calendar's setting (the bell itself can't turn it off)
+	// Proposed (guest): you proposed this session to the host; it waits for the host's answer.
+	Proposed bool `json:"proposed,omitempty"`
+	Bell     bool `json:"bell,omitempty"` // a notification 15 minutes before (by the setting, or its own bell)
+	Auto     bool `json:"auto,omitempty"` // on by the calendar's setting (the bell itself can't turn it off)
 }
 
 func calendarWeekend(meeting int) (*CalendarWeekend, error) {
@@ -654,12 +657,38 @@ func (p *Party) openCalSession(s CalSession, contentID string) error {
 	if setup == setupStreamDeck {
 		return pluginOpen(sessionKind(s.Type+" "+s.Name), contentID)
 	}
-	if err := mvStart(); err != nil {
+	// The F1 desktop first: the apps' own windows open there too, not on the desktop you were on.
+	toF1Desktop()
+	// Ultimate F1 Viewer starts right away next to MultiViewer (its layout opens once the setup is up).
+	var uf1Wait sync.WaitGroup
+	if c := loadConfig(); !c.Uf1Off && uf1Installed() {
+		uf1Wait.Add(1)
+		go func() {
+			defer uf1Wait.Done()
+			if err := uf1Ensure(); err != nil {
+				log.Printf("ultimate f1 viewer: %v", err)
+			}
+		}()
+	}
+	// MultiViewer itself first, until its main window can open setups. Only "it answers" was too early:
+	// the setup then failed and just F1 Live opened, without the setup's other windows or the viewer.
+	if setup != "" {
+		err := mvStartReady()
+		if errors.Is(err, errNoDebug) {
+			if err = mvRestart(); err == nil {
+				err = mvStartReady()
+			}
+		}
+		if err != nil {
+			log.Printf("multiviewer: %v", err)
+		}
+	} else if err := mvStart(); err != nil {
 		return err
 	}
 	for i := 0; i < 40 && !mvRunning(); i++ {
 		time.Sleep(time.Second)
 	}
+	uf1Wait.Wait() // both apps up before the streams open (showAppsChecked places them first)
 	if contentID == "" {
 		id, err := f1tvLive(s)
 		if err != nil {
@@ -671,8 +700,13 @@ func (p *Party) openCalSession(s CalSession, contentID string) error {
 		return nil // open already
 	}
 	if setup != "" && mvDebugReady() {
-		if err := openChosenSetup(setup, contentID, s.Type+" "+s.Name); err == nil {
-			return nil
+		var err error
+		for i := 0; i < 3; i++ { // right after the start its setup manager can still be loading
+			if err = openChosenSetup(setup, contentID, s.Type+" "+s.Name); err == nil {
+				return nil
+			}
+			log.Printf("setup %q: %v", setup, err)
+			time.Sleep(3 * time.Second)
 		}
 	}
 	if _, err := playerCreate(contentID, mainTitle); err != nil {
@@ -688,7 +722,9 @@ func (p *Party) openCalSession(s CalSession, contentID string) error {
 // minute before the start with the lights. Keeps the party you're hosting; a guest can't.
 // startAt: where the party starts once the session is open: "begin" (the broadcast's beginning), "start" (a
 // minute before the session starts) or "live"; "" = a minute before the start for a replay, live as it comes.
-func (p *Party) WatchNow(key int, name, startAt string) error { return p.watch(key, name, startAt, true) }
+func (p *Party) WatchNow(key int, name, startAt string) error {
+	return p.watch(key, name, startAt, true)
+}
 
 // watch: WatchNow, or with host false (the Stream Deck's Race, Quali and Session keys) only open the session,
 // without a party when you're not in one (a party you host switches to it).
@@ -770,26 +806,38 @@ func (p *Party) jumpWhenLoaded(contentID, to string) {
 	p.SetNote("Session open. Start −1 min needs a setup with live timing")
 }
 
+// planWhen: when a planned party for this session starts: live at its start (at = 0, before the session), or
+// a replay at the time you picked (unix seconds, after the session has ended).
+func planWhen(s CalSession, at int64) (int64, bool, error) {
+	if time.Now().Before(s.Start) && at == 0 {
+		return s.Start.Unix(), false, nil
+	}
+	if at == 0 {
+		return 0, false, errors.New("pick a time for the replay")
+	}
+	if time.Unix(at, 0).Before(time.Now().Add(-time.Minute)) {
+		return 0, false, errors.New("that time has passed")
+	}
+	if time.Unix(at, 0).Before(s.End) {
+		return 0, false, errors.New("pick a time after the session has ended")
+	}
+	return at, true, nil
+}
+
 // Plan a watch party for a session: live at its start, or a replay at a time you pick (at = unix seconds).
-func Plan(key int, at int64, name string) (*plan, error) {
+// code: the party you host now (its guests come along when it starts), or "" for a new party.
+func Plan(key int, at int64, name, code string) (*plan, error) {
 	s, m, ok := calSession(key)
 	if !ok {
 		return nil, errors.New("unknown session")
 	}
-	pl := &plan{ID: newCode(), Session: s.Key, Meeting: s.Meeting, Title: sessionTitle(s, m), Type: s.Type, Code: newCode()}
-	if time.Now().Before(s.Start) && at == 0 {
-		pl.At = s.Start.Unix()
-	} else {
-		if at == 0 {
-			return nil, errors.New("pick a time for the replay")
-		}
-		if time.Unix(at, 0).Before(time.Now().Add(-time.Minute)) {
-			return nil, errors.New("that time has passed")
-		}
-		if time.Unix(at, 0).Before(s.End) {
-			return nil, errors.New("pick a time after the session has ended")
-		}
-		pl.At, pl.Replay = at, true
+	if code == "" {
+		code = newCode()
+	}
+	pl := &plan{ID: newCode(), Session: s.Key, Meeting: s.Meeting, Title: sessionTitle(s, m), Type: s.Type, Code: code}
+	var err error
+	if pl.At, pl.Replay, err = planWhen(s, at); err != nil {
+		return nil, err
 	}
 	if len(discordDests()) > 0 {
 		if err := toAllDests(func(d string) error { return announcePlan(d, name, pl) }); err != nil {
@@ -935,10 +983,13 @@ func (p *Party) waitLiveStream(s CalSession, code string) (string, bool) {
 	}
 }
 
-// startPlan hosts the planned party with its code, posts "starting now" and opens the session.
+// startPlan hosts the planned party with its code, posts "starting now" and opens the session. Hosting a
+// party already (planned from it, or another one): that party switches to the session, guests and all.
 func (p *Party) startPlan(pl plan, c config) {
-	if s := p.Snapshot(); s.Mode != "idle" && s.Code != pl.Code {
-		p.SetNote("Planned party " + pl.Title + " skipped: you're in another party")
+	if s := p.Snapshot(); s.Mode == "host" {
+		pl.Code = s.Code
+	} else if s.Mode != "idle" && s.Code != pl.Code {
+		p.SetNote("Planned party " + pl.Title + " skipped: you're a guest in another party")
 		return
 	}
 	s, _, ok := calSession(pl.Session)

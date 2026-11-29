@@ -526,6 +526,9 @@
 	.pcard .feedline { margin:8px 0 0; }
 	.pcard .feedline:has(#feed:empty):has(.gap:empty) { display:none; }
 	.mcard { margin-top:14px; display:flex; flex-direction:column; min-height:0; flex:1; }
+	.plancard { margin-top:14px; flex:none; }
+	.plancard .mlist li { min-height:40px; }
+	.plancard .acts { display:flex; gap:6px; flex:none; }
 	.mhead { display:flex; align-items:center; gap:8px; padding:9px 12px; border-bottom:1px solid var(--line); font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); }
 	.mhead .count { margin-left:auto; font:600 11px/1 var(--ui); letter-spacing:0; padding:3px 7px; border-radius:999px; background:#20242b; color:var(--text); text-transform:none; }
 	.mlist { list-style:none; margin:0; padding:2px 0; overflow-y:auto; min-height:0; scrollbar-width:thin; scrollbar-color:#2a2e36 transparent; }
@@ -693,6 +696,10 @@
 				</section>
 				<div class="note" id="note"></div>
 				<div class="error" id="syncerr"></div>
+				<section class="card plancard hidden" id="plancard">
+					<div class="mhead"><span>Planned for this party</span></div>
+					<ul class="mlist" id="planlist"></ul>
+				</section>
 				<section class="card mcard">
 					<div class="mhead"><span>In this party</span><span class="count" id="mcount"></span></div>
 					<ul class="mlist" id="members"></ul>
@@ -1601,6 +1608,7 @@ async function refresh() {
 	} else { gap.textContent = ""; gap.className = "gap"; }
 
 	renderMembers(s);
+	renderPlans(s);
 }
 // Who's in the party: a round initial, the name with a Host badge, what they're doing under it, the gap to
 // the host on the right; the host can hand the party over, anyone can send a friend request.
@@ -1620,6 +1628,40 @@ function toast(title, sub, ok = true) {
 }
 const CROWN = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 18h18v2H3zM3 7l5 4 4-6 4 6 5-4-2 9H5z"/></svg>';
 // Built again only when something it shows changed: not every half second, so a button under the mouse stays (#29).
+// The party's plans: a guest sees what the host planned and their own proposal; the host sees the guests'
+// proposals, to plan or turn down (the host's own plans are in the calendar).
+let plansKey = "";
+function renderPlans(s) {
+	const props = s.mode === "host" ? s.proposals || [] : [], plans = s.mode === "guest" ? s.plans || [] : [];
+	const mine = s.mode === "guest" ? s.proposed : null;
+	const key = JSON.stringify([props, plans, mine]);
+	if (key === plansKey) return;
+	plansKey = key;
+	const ul = $("planlist"); ul.innerHTML = "";
+	const when = (x) => (x.replay ? "Replay " : "Live ") + whenFmt.format(new Date(x.at * 1000));
+	const row = (title, sub, acts) => {
+		const li = el("li", {}, el("span", { className: "nm" }, el("span", { className: "top" }, el("b", { textContent: title })),
+			el("span", { className: "st", textContent: sub })));
+		if (acts) li.append(acts);
+		ul.append(li);
+	};
+	for (const x of plans) row(x.title, when(x) + " · planned by the host");
+	if (mine) {
+		const title = (plans.find((x) => x.session === mine.session) || {}).title || "Your proposal";
+		row(title, when(mine) + " · you proposed it, waiting for the host");
+	}
+	for (const x of props) {
+		const acts = el("span", { className: "acts" });
+		const answer = async (accept) => {
+			try { await post("/api/proposal", { key: x.key, accept }); } catch (e) { $("syncerr").textContent = e.message; }
+			refresh();
+		};
+		acts.append(btn("Plan", "Plan it for this party: everyone in it comes along when it starts", () => answer(true), "primary"),
+			btn("No", "Turn the proposal down", () => answer(false)));
+		row(x.title, x.name + " proposes it · " + when(x), acts);
+	}
+	$("plancard").classList.toggle("hidden", !ul.children.length);
+}
 let membersKey = "";
 function renderMembers(s) {
 	const ms = (s.members || []).slice().sort((a, b) => (b.role === "host") - (a.role === "host") || (b.me === true) - (a.me === true));
@@ -2250,7 +2292,9 @@ async function calAct(path, body) {
 	$("calerr").textContent = ""; $("calhint").textContent = "";
 	try {
 		const res = await post(path, body); picking = 0;
-		if (path.endsWith("/plan") && res && !res.announced) {
+		if (path.endsWith("/plan") && res && res.proposed) {
+			$("calhint").textContent = "Proposed to the host. When they plan it, it shows here and in the party.";
+		} else if (path.endsWith("/plan") && res && !res.announced) {
 			$("calerr").textContent = webhookSet
 				? "Planned. Discord didn't take the announcement yet; F1 Party tries again in a moment."
 				: "Planned, but not posted to Discord: join a team (or set your own Discord channel) under Teams and it's posted right away.";
@@ -2324,11 +2368,15 @@ async function refreshCal() {
 			}
 			planRows.push(row);
 		}
+		const planWord = guest ? "Propose" : "Plan";
 		if (x.plan) {
 			st.className = "st planned";
 			st.textContent = (x.plan.replay ? "Replay " : "Planned ") + whenFmt.format(new Date(x.plan.at * 1000));
-			st.title = "Party code " + x.plan.code;
-			acts.append(btn("Cancel", "Cancel this planned party", () => calAct("/api/calendar/unplan", { id: x.plan.id })));
+			st.title = x.plan.byHost ? "Planned by the host: you watch along when it starts" : "Party code " + x.plan.code;
+			if (!x.plan.byHost) acts.append(btn("Cancel", "Cancel this planned party", () => calAct("/api/calendar/unplan", { id: x.plan.id })));
+		} else if (x.proposed && x.status !== "live") {
+			st.className = "st planned"; st.textContent = "Proposed";
+			st.title = "You proposed it to the host; it waits for their answer";
 		} else if (x.status === "live") {
 			st.className = "st live"; st.textContent = "LIVE";
 			const wb = btn(hosting ? pickWord : "Watch now", guest ? "Only the host picks the party's session" : hosting ? (pickWord === "Switch" ? "The whole party switches to the live session" : "The whole party watches the live session") : "Host a party on the live session", () => liveStartDialog(x.key, (w.meeting.name || "").replace("Grand Prix", "GP") + " · " + x.name), "primary");
@@ -2336,13 +2384,13 @@ async function refreshCal() {
 		} else if (x.status === "soon") {
 			st.textContent = inTime(start - now);
 			if (notifyOK) acts.append(bell(x));
-			if (mode === "idle") acts.append(btn("Plan", "Plan a party for the live session: announced in Discord, a reminder 15 minutes before, and the party starts on its own", () => calAct("/api/calendar/plan", { session: x.key })));
+			acts.append(btn(planWord, guest ? "Propose the live session to the host, who plans it for the party" : hosting ? "Plan the live session for this party: everyone in it comes along when it starts" : "Plan a party for the live session: announced in Discord, a reminder 15 minutes before, and the party starts on its own", () => calAct("/api/calendar/plan", { session: x.key })));
 		} else {
 			st.textContent = "Replay";
 			const wb = btn(hosting ? pickWord : "Watch", guest ? "Only the host picks the party's session" : hosting ? (pickWord === "Switch" ? "The whole party switches to this replay, from a minute before the start" : "The whole party watches this replay, from a minute before the start") : "Host a party on the replay now, from a minute before the start", () => calAct("/api/calendar/watch", { session: x.key }));
 			wb.disabled = guest;
 			acts.append(wb);
-			if (mode === "idle") acts.append(btn("Plan", "Plan a replay party at a time you pick", () => { picking = picking === x.key ? 0 : x.key; refreshCal(); }));
+			acts.append(btn(planWord, guest ? "Propose a replay at a time you pick to the host" : hosting ? "Plan a replay for this party at a time you pick" : "Plan a replay party at a time you pick", () => { picking = picking === x.key ? 0 : x.key; refreshCal(); }));
 		}
 		li.append(nm, st, acts, ...planRows);
 		if (picking === x.key) {
@@ -2351,7 +2399,7 @@ async function refreshCal() {
 			const inp = Object.assign(document.createElement("input"), { type: "datetime-local", value: defaultReplayTime(end) });
 			inp.setAttribute("aria-label", "Replay time");
 			row.append(inp,
-				btn("Plan replay", "", () => calAct("/api/calendar/plan", { session: x.key, at: Math.floor(new Date(inp.value).getTime() / 1000) }), "primary"),
+				btn(guest ? "Propose replay" : "Plan replay", "", () => calAct("/api/calendar/plan", { session: x.key, at: Math.floor(new Date(inp.value).getTime() / 1000) }), "primary"),
 				btn("Cancel", "", () => { picking = 0; refreshCal(); }));
 			li.append(row);
 		}
