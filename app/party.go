@@ -12,7 +12,6 @@ import (
 	"math/rand"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -48,8 +47,8 @@ type FeedState struct {
 	// NewHost: the host hands the party over to this member (their id); that guest connects as the host, the
 	// relay then replaces the old host's connection and the old host carries on as a guest.
 	NewHost string `json:"newHost,omitempty"`
-	// Seek: this host understands seek requests ("s…@" and "t…@"). An older host takes every request that
-	// isn't a pause for a play, so guests only ask a host that sends this.
+	// Seek: sent by hosts up to 1.17, which took guests' seek requests ("s…@", "t…@") and moved the party.
+	// Only the host skips now (#30): hosts no longer send it, so older guests don't ask either.
 	Seek bool `json:"seek,omitempty"`
 }
 
@@ -115,7 +114,6 @@ type Party struct {
 	handover   string    // host: member id the party is being handed to
 	handoverAt time.Time // when (asked for 15 s, then given up)
 	autoOff    bool      // guest: auto-sync off: only "Sync to host" moves this guest to the host
-	askSeek    bool      // guest: asked the host to seek where we went; don't pull us back meanwhile
 	skip       string    // guest: content id this guest stopped watching ("End session"); the party goes on
 	setupBusy  bool      // the Open button is starting MultiViewer and opening a setup: the guest loop waits
 	setupDone  string    // content id the Open button opened a setup for: the guest loop doesn't open it again
@@ -181,7 +179,6 @@ func (p *Party) Pause(paused, everyone bool) error {
 				p.req = fmt.Sprintf("p%d", p.reqN)
 			}
 			p.askHoldTo = time.Now().Add(4 * time.Second)
-			p.askSeek = false
 		} else {
 			p.hold = paused
 			if !paused {
@@ -227,19 +224,15 @@ func (p *Party) SetAutoSync(on bool) {
 	p.mu.Unlock()
 }
 
-// askHost (guest): ask the host to do what this guest just did in MultiViewer: "p" pause, "r" play,
-// "s@<seconds>" go to that moment of a replay, "t@<ms>" go to that real-world moment of a live stream. The
-// request rides on the guest's status; the host does it and everyone follows the host.
-func (p *Party) askHost(kind, arg string) {
+// askHost (guest): ask the host to do what this guest just did in MultiViewer: "p" pause, "r" play. The
+// request rides on the guest's status; the host does it and everyone follows the host. A guest's skip is not
+// asked for: only the host moves the party in time (#30).
+func (p *Party) askHost(kind string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if (kind == "s" || kind == "t") && (p.host == nil || !p.host.Seek) {
-		return // an older host would play instead of seek: the guest's own skip just gets synced back
-	}
 	p.hold = false
 	p.reqN++
-	p.req = fmt.Sprintf("%s%d%s", kind, p.reqN, arg)
-	p.askSeek = kind == "s" || kind == "t"
+	p.req = fmt.Sprintf("%s%d", kind, p.reqN)
 	p.askHoldTo = time.Now().Add(5 * time.Second)
 }
 
@@ -336,7 +329,7 @@ func (p *Party) Start(mode, code, name string) {
 	p.cancel = cancel
 	p.st = Status{Mode: mode, Code: code, Name: name, Status: "Connecting…", Version: version, AutoSync: !p.autoOff}
 	p.samples, p.host = nil, nil
-	p.ended, p.skip, p.askSeek, p.handover = false, "", false, ""
+	p.ended, p.skip, p.handover = false, "", ""
 	p.hostOffAt, p.countdownAt = time.Time{}, 0
 	p.hold, p.askHoldTo, p.req, p.seenReq = false, time.Time{}, "", map[string]string{}
 	p.hostSince = time.Time{}
@@ -689,7 +682,6 @@ func (p *Party) hostLoop(ctx context.Context) {
 		if o := p.offerWire(20); o != "" {
 			fs.Friends = strings.Split(o, ",")
 		}
-		fs.Seek = true
 		if !clockOK {
 			continue
 		}
@@ -747,6 +739,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 		prevFeed       string    // the player those were read from (another one: nothing to compare)
 		mirroredAt     time.Time // we last paused/played to match the host
 		onboardsAt     time.Time // last check of the onboards against the main stream
+		skipNoteUntil  time.Time // this guest skipped: say only the host can, until then
 	)
 	// askPlugin hands the opening of the host's session to the Stream Deck plugin (at most every 10 s).
 	askPlugin := func(host *FeedState) {
@@ -989,7 +982,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 
 		// Paused just for you, or waiting for the host to take up your pause/play: leave your stream alone.
 		p.mu.Lock()
-		hold, asking, askSeek, auto := p.hold, time.Now().Before(p.askHoldTo), p.askSeek, !p.autoOff
+		hold, asking, auto := p.hold, time.Now().Before(p.askHoldTo), !p.autoOff
 		p.mu.Unlock()
 		if hold {
 			status = "Paused just for you; the party plays on"
@@ -1001,23 +994,10 @@ func (p *Party) guestLoop(ctx context.Context) {
 			report()
 			continue
 		}
-		if asking && askSeek {
-			// we went somewhere else in the stream: the host goes there too; until then stay where we are
-			h := host.Time
-			if !host.Paused {
-				h += (now - host.At) / 1000
-			}
-			if host.Live || math.Abs(local-h) > 2 {
-				status = "Taking the party along…"
-				prevLocal, prevAt, prevPaused, prevHostPaused, prevFeed = local, time.Now(), feed.State.Paused, host.Paused, feed.ID
-				report()
-				continue
-			}
-		}
-
-		// Did this guest pause, play or skip in MultiViewer itself (not us following the host)? Then the whole
-		// party does it: we ask the host, everyone follows the host. With auto-sync off it stays your own: your
-		// stream runs on its own, so your pause or skip is only yours (Sync to host brings you back).
+		// Did this guest pause or play in MultiViewer itself (not us following the host)? Then the whole party
+		// does it: we ask the host, everyone follows the host. A skip only the host may do: ours is taken back
+		// to the host's moment at once (#30). With auto-sync off it stays your own: your stream runs on its own,
+		// so your pause or skip is only yours (Sync to host brings you back).
 		acted := false
 		if auto && prevFeed == feed.ID && !prevAt.IsZero() && time.Since(prevAt) < 1500*time.Millisecond && time.Now().After(settleUntil) &&
 			time.Since(mirroredAt) > 1500*time.Millisecond && host.CountdownAt == 0 && resumeAt.IsZero() {
@@ -1028,19 +1008,13 @@ func (p *Party) guestLoop(ctx context.Context) {
 			switch {
 			case feed.State.Paused != prevPaused && host.Paused == prevHostPaused && feed.State.Paused != host.Paused:
 				if feed.State.Paused {
-					p.askHost("p", "")
+					p.askHost("p")
 				} else {
-					p.askHost("r", "")
+					p.askHost("r")
 				}
 				acted = true
-			case math.Abs(local-expected) > 3 && !feed.State.Live:
-				p.askHost("s", "@"+strconv.FormatFloat(local, 'f', 1, 64))
-				acted = true
-			case math.Abs(local-expected) > 3 && feed.State.Live:
-				if own, ok := trackNow(); ok {
-					p.askHost("t", "@"+strconv.FormatFloat(own, 'f', 0, 64))
-					acted = true
-				}
+			case math.Abs(local-expected) > 3:
+				force, skipNoteUntil = true, time.Now().Add(4*time.Second)
 			}
 		}
 		prevLocal, prevAt, prevPaused, prevHostPaused, prevFeed = local, time.Now(), feed.State.Paused, host.Paused, feed.ID
@@ -1211,6 +1185,9 @@ func (p *Party) guestLoop(ctx context.Context) {
 				}
 			}
 		}
+		if time.Now().Before(skipNoteUntil) {
+			status = "Only the host can skip"
+		}
 		report()
 	}
 }
@@ -1256,22 +1233,8 @@ func (p *Party) hostRequests(ps []Player, contentID string) {
 	}
 	p.mu.Unlock()
 	for _, r := range act {
-		if kind, at, ok := strings.Cut(r, "@"); ok { // a guest went to another moment: the party goes there
-			v, err := strconv.ParseFloat(at, 64)
-			feed := mainFeed(ps, contentID)
-			if err != nil || feed == nil || kind == "" || math.IsNaN(v) || math.IsInf(v, 0) {
-				continue // a malformed request (it comes from another member's status) does nothing
-			}
-			switch kind[0] {
-			case 's':
-				_ = playerSeek(feed.ID, math.Max(0, v))
-			case 't':
-				if own, ok := trackNow(); ok {
-					_ = playerSeekBy(feed.ID, (v-own)/1000)
-				}
-			}
-			go func(id string) { time.Sleep(seekSettle); _ = playerSync(id) }(feed.ID) // the host's onboards follow
-			continue
+		if !strings.HasPrefix(r, "p") && !strings.HasPrefix(r, "r") {
+			continue // a guest's seek request (apps up to 1.17) or junk: only the host moves the party in time (#30)
 		}
 		pauseAll(ps, contentID, strings.HasPrefix(r, "p"))
 		if !strings.HasPrefix(r, "p") {

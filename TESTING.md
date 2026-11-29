@@ -36,7 +36,8 @@ Automatic tests (go test ./... in app/) cover the logic. This list is for what o
 - [ ] Member list: the host has a crown and HOST, you have "(you)", everyone has a status line under the name.
 - [ ] (2 people) Join from the other computer: they appear in the list within a few seconds, with their picture.
 - [ ] (2 people) Host pauses, plays, skips: the guest follows within about a second.
-- [ ] (2 people) Guest with Auto-sync on pauses or skips in MultiViewer: the whole party does the same.
+- [ ] (2 people) Guest with Auto-sync on pauses in MultiViewer: the whole party does the same.
+- [ ] (2 people) Guest with Auto-sync on skips or rewinds (replay and live): the host does not move; the guest goes back to the host's moment and sees "Only the host can skip" (#30).
 - [ ] (2 people) Guest with Auto-sync off pauses or skips: only the guest does; the host and others carry on. The Sync button appears; clicking it jumps back to the host.
 - [ ] (2 people) Start together: the five red lights and "Lights out together" show on both screens, the streams start at the same moment.
 - [ ] (2 people) Hand over host: the crown moves, the new host's stream is the one everyone follows.
