@@ -118,6 +118,11 @@
 	.hidden { display:none !important; }
 	.dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--faint); margin-right:7px; vertical-align:1px; }
 	.dot.ok { background:var(--ok); } .dot.warn { background:var(--warn); } .dot.bad { background:var(--bad); }
+	.checklist { list-style:none; margin:12px 0 0; padding:0; display:flex; flex-direction:column; gap:10px; }
+	.checklist li { display:flex; align-items:flex-start; gap:4px; }
+	.checklist li .dot { margin-top:6px; flex:none; }
+	.checklist .cstate { color:var(--dim); font-size:12px; } .checklist .cstate.problem { color:var(--bad); }
+	.checklist .caction { color:var(--text); }
 
 	/* not in a party */
 	#start { max-width:360px; }
@@ -908,6 +913,27 @@ $("update").onclick = async () => {
 let updateURL = "", updateAuto = false;
 
 // Settings → Updates: which version you have, and a button that looks for a newer one right away.
+// System check: looks at everything F1 Party uses, only when you click (#23). Nothing is started or sent.
+function checkTab(group, hint) {
+	const list = el("ul", { className: "checklist" }), when = el("p", { className: "hint sethint", style: "margin:10px 0 0" });
+	const label = { ok: "OK", problem: "Problem", off: "Not set up", skip: "Not tested" };
+	const go = btn("Check now", "Looks at MultiViewer, the F1 Party server, F1 TV, Stream Deck, Ultimate F1 Viewer, Hue and Discord", async () => {
+		go.disabled = true; go.textContent = "Checking…"; when.textContent = "";
+		try {
+			const r = await post("/api/check");
+			list.replaceChildren(...r.results.map((x) => el("li", {},
+				el("span", { className: "dot " + (x.state === "ok" ? "ok" : x.state === "problem" ? "bad" : "") }),
+				el("div", {}, el("b", { textContent: x.name }), el("span", { className: "cstate " + x.state, textContent: " · " + label[x.state] }),
+					el("div", { className: "sethint", textContent: x.detail }),
+					x.action ? el("div", { className: "sethint caction", textContent: x.action }) : ""))));
+			when.textContent = "Checked at " + new Date(r.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+		} catch (e) { when.textContent = e.message || "The check didn't work"; }
+		go.disabled = false; go.textContent = "Check again";
+	}, "primary");
+	return el("div", {}, group("System check",
+		hint("Looks whether everything F1 Party uses is there and answers. It only looks: nothing is started, closed or sent, and your stream keeps playing."),
+		go, list, when));
+}
 function updatesTab(group, hint) {
 	const cur = el("b", { textContent: $("ver").textContent || "" });
 	const res = el("p", { className: "hint sethint", style: "margin:10px 0 0" });
@@ -1704,6 +1730,7 @@ const setIcons = {
 	end: ico('<path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/>'),
 	updates: ico('<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>'),
 	downloads: ico('<path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/>'),
+	check: ico('<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16.5 9"/>'),
 };
 $("settingsbtn").onclick = () => openSettings();
 // opts.wizard: the first-start guide, one tab per step with Back and Next; opts.tab: open on that tab.
@@ -1764,6 +1791,7 @@ async function openSettings(opts = {}) {
 		end: ["End session", null],
 		updates: ["Updates", null],
 		downloads: ["Downloads", null],
+		check: ["System check", null],
 	};
 	tabs.sessions[1] = (() => {
 			const setups = c.setups || [], layouts = c.uf1Layouts || [], uf1For = { ...(c.uf1For || {}) };
@@ -1946,6 +1974,7 @@ async function openSettings(opts = {}) {
 			desk ? check("closeDesktop", c.closeDesktop, win ? "The F1 desktop" : "The F1 workspace", win ? "Anything else still on it moves to the desktop next to it" : "Anything else still on it moves back to the workspace you came from") : null));
 	tabs.updates[1] = updatesTab(group, hint);
 	tabs.downloads[1] = downloadsTab(group, hint);
+	tabs.check[1] = checkTab(group, hint);
 	// The menu on the left: one subject per item, Updates apart at the bottom.
 	const bar = el("nav", { className: "setnav", role: "tablist" }), pane = el("div", { className: "setpane" });
 	const show = (k) => { setTab = k; for (const b of bar.querySelectorAll("button")) b.setAttribute("aria-selected", String(b.dataset.k === k));
@@ -1985,7 +2014,7 @@ async function openSettings(opts = {}) {
 		return;
 	}
 	// The guide: every subject in order, without Updates; Finish saves everything at once.
-	const steps = Object.keys(tabs).filter((k) => k !== "updates" && k !== "downloads");
+	const steps = Object.keys(tabs).filter((k) => k !== "updates" && k !== "downloads" && k !== "check");
 	const intro = {
 		party: "Welcome to F1 Party! Let's go through the settings once, so everything works the way you like. You can change all of it later under the gear at the top right.",
 		sessions: "How a session opens: with one of your MultiViewer setups, the Stream Deck plugin, or just F1 Live.",

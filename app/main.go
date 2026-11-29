@@ -334,6 +334,10 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 		writeJSON(w, map[string]bool{"ok": true})
 	})
 	// MultiViewer itself: running, setup support (debug port), its setups and the one chosen here.
+	// System check (Settings → Check): runs only when asked (#23).
+	mux.HandleFunc("POST /api/check", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, runSystemCheck())
+	})
 	mux.HandleFunc("GET /api/mv", func(w http.ResponseWriter, r *http.Request) {
 		running := mvRunning()
 		out := map[string]any{"installed": mvInstalled(), "running": running, "setupsReady": running && mvDebugReady(),

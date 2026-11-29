@@ -94,6 +94,7 @@ Automatic tests (go test ./... in app/) cover the logic. This list is for what o
 - [ ] Save: Settings closes and "Settings saved" pops up at the bottom.
 - [ ] Change something, then Cancel (or press Escape): a bar asks "Close without saving them?" with Keep editing, Don't save and Save; the normal buttons are hidden meanwhile. Each of the three does what it says.
 - [ ] Change nothing, then Cancel: Settings closes straight away, no question.
+- [ ] System check (#23): with everything set up, with MultiViewer closed, with the network off and with an optional app missing. Each line says OK / Problem / Not set up / Not tested correctly, a problem says what to do, Check again recovers, and a playing stream keeps playing.
 
 ## 8. Apps F1 Party works with
 
