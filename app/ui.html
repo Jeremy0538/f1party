@@ -1588,9 +1588,14 @@ function toast(title, sub, ok = true) {
 	clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 4500);
 }
 const CROWN = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 18h18v2H3zM3 7l5 4 4-6 4 6 5-4-2 9H5z"/></svg>';
+// Built again only when something it shows changed: not every half second, so a button under the mouse stays (#29).
+let membersKey = "";
 function renderMembers(s) {
-	const ul = $("members"); ul.innerHTML = "";
 	const ms = (s.members || []).slice().sort((a, b) => (b.role === "host") - (a.role === "host") || (b.me === true) - (a.me === true));
+	const key = JSON.stringify([s.mode, !!s.feed, myPicV, ms.map((m) => [m.id, m.name, m.role, m.me, m.status, m.v, m.friend, m.asked, m.sent, fmtDrift(m.drift)])]);
+	if (key === membersKey) return;
+	membersKey = key;
+	const ul = $("members"); ul.innerHTML = "";
 	$("mcount").textContent = ms.length;
 	for (const m of ms) {
 		const host = m.role === "host";
@@ -2394,11 +2399,13 @@ function bell(x) {
 }
 $("notifymode").onchange = async () => { await post("/api/calendar/notify", { mode: $("notifymode").value }); refreshCal(); };
 
-refresh(); refreshMV(); refreshDiscord(); refreshSession();
+refreshMV(); refreshDiscord(); refreshSession();
 setInterval(refreshCal, 30000);
-setInterval(refreshSession, 2000);
-setInterval(refresh, 500);
-setInterval(refreshMV, 3000);
+// While the window is hidden (in the tray) it asks less often; the party itself runs in F1 Party, not here (#29).
+setInterval(() => { if (!document.hidden) refreshSession(); }, 2000);
+(function statusLoop() { refresh().catch(() => {}).finally(() => setTimeout(statusLoop, document.hidden ? 2000 : 500)); })();
+setInterval(() => { if (!document.hidden) refreshMV(); }, 3000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { refreshSession(); refreshMV(); } });
 </script>
 </body>
 </html>

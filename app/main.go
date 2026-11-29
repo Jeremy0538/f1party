@@ -342,7 +342,7 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 		// what really runs: Ultimate F1 Viewer only when it's up, and how many streams MultiViewer shows
 		_, out["uf1Running"] = uf1Main()
 		if running {
-			if ps, err := players(); err == nil {
+			if ps, err := recentPlayers(time.Second); err == nil {
 				out["streams"] = len(ps)
 			}
 		}

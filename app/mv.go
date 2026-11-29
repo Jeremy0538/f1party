@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,6 +27,9 @@ type gqlResp struct {
 }
 
 func gql(query string, vars map[string]any, out any) error {
+	if strings.HasPrefix(query, "mutation") {
+		mvGen.Add(1) // a player changes: a remembered reading is out of date
+	}
 	body, _ := json.Marshal(map[string]any{"query": query, "variables": vars})
 	req, _ := http.NewRequest("POST", mvURL, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -68,27 +73,70 @@ type Player struct {
 		Width  float64 `json:"width"`
 		Height float64 `json:"height"`
 	} `json:"bounds"`
+	readAt time.Time // set on a remembered reading (recentPlayers): Time() then counts on from that moment
 }
 
 func (p *Player) Time() (float64, bool) {
 	if p.State == nil {
 		return 0, false
 	}
-	if p.State.InterpolatedCurrentTime != nil {
-		return *p.State.InterpolatedCurrentTime, true
+	var t float64
+	switch {
+	case p.State.InterpolatedCurrentTime != nil:
+		t = *p.State.InterpolatedCurrentTime
+	case p.State.CurrentTime != nil:
+		t = *p.State.CurrentTime
+	default:
+		return 0, false
 	}
-	if p.State.CurrentTime != nil {
-		return *p.State.CurrentTime, true
+	if !p.readAt.IsZero() && !p.State.Paused {
+		t += time.Since(p.readAt).Seconds()
 	}
-	return 0, false
+	return t, true
 }
 
+// players: a fresh reading of every MultiViewer player. The sync loops (party.go) use this; it is also
+// remembered for recentPlayers.
 func players() ([]Player, error) {
+	gen := mvGen.Load()
 	var out struct {
 		Players []Player `json:"players"`
 	}
 	err := gql(`{ players { id type state { paused live currentTime interpolatedCurrentTime } streamData { contentId channelId title } bounds { x y width height } } }`, nil, &out)
+	if err == nil {
+		lastPlayers.Lock()
+		lastPlayers.ps, lastPlayers.at, lastPlayers.gen = out.Players, time.Now(), gen
+		lastPlayers.Unlock()
+	}
 	return out.Players, err
+}
+
+var (
+	mvGen       atomic.Uint64 // counts commands sent to MultiViewer's players
+	lastPlayers struct {
+		sync.Mutex
+		ps  []Player
+		at  time.Time
+		gen uint64
+	}
+)
+
+// recentPlayers: the last reading when it is at most maxAge old and no player was changed since, else a fresh
+// one. For checks that don't need their own request (the streams following the main one, the window's
+// status): while a party runs, its 250 ms reading serves them too (#29). Times count on from the reading.
+func recentPlayers(maxAge time.Duration) ([]Player, error) {
+	lastPlayers.Lock()
+	ps, at, gen := lastPlayers.ps, lastPlayers.at, lastPlayers.gen
+	lastPlayers.Unlock()
+	if at.IsZero() || time.Since(at) > maxAge || gen != mvGen.Load() {
+		return players()
+	}
+	out := make([]Player, len(ps))
+	for i, p := range ps {
+		p.readAt = at
+		out[i] = p
+	}
+	return out, nil
 }
 
 // mainFeed: the stream everything syncs with. That is the stream on the main monitor (usually F1 LIVE); without
