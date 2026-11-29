@@ -101,7 +101,11 @@ func followMainStream() {
 			}
 		default:
 			expected := lastTime + elapsed
-			if math.Abs(t-expected) > followJump && !pluginBusy() {
+			// Buffering is no skip: the stream stood still or ran slow (it is behind where it should be, but
+			// not before where it was). Syncing everything then made every stream load again, the main one
+			// stalled once more and it went on like that every few seconds. Only a jump ahead or back counts.
+			stalled := t >= lastTime-0.5 && t <= expected+followJump
+			if !stalled && math.Abs(t-expected) > followJump && !pluginBusy() {
 				// a skip, a rewind or another time: the others jump along, and once more when it has loaded
 				_ = playerSync(main.ID)
 				resyncAt = now.Add(1500 * time.Millisecond)
