@@ -598,11 +598,10 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 			return
 		}
 		c := loadConfig()
-		// a guest sees what the host planned for the party (not their own plans) and their own proposal
+		// a guest sees what the host planned for the party (over their own plan of that session) and their own proposal
 		if st := party.Snapshot(); st.Mode == "guest" {
 			for i := range wk.Sessions {
 				x := &wk.Sessions[i]
-				x.Plan = nil
 				for _, hp := range st.Plans {
 					if hp.Session == x.Key {
 						x.Plan = &plan{Session: hp.Session, Title: hp.Title, At: hp.At, Replay: hp.Replay, ByHost: true}

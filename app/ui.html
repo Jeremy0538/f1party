@@ -267,13 +267,13 @@
 	.sessions li.next { background:rgba(225,6,0,.07); border-color:rgba(225,6,0,.35); }
 	.sessions li.done .nm b, .sessions li.done .tm { color:var(--dim); }
 	.sessions .tm { width:42px; flex:none; font:600 13px/1 var(--num); font-variant-numeric:tabular-nums; }
-	.sessions .nm { flex:1; min-width:0; }
+	.sessions .nm { flex:1; min-width:48px; }
 	.sessions .nm b { display:block; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 	.sessions .nm span { font-size:12px; color:var(--dim); font-variant-numeric:tabular-nums; }
 	.sessions .st { font-size:12px; color:var(--dim); white-space:nowrap; font-variant-numeric:tabular-nums; }
 	.sessions .st.live { color:var(--red-hi); font-weight:700; }
 	.sessions .st.planned { color:#7ee2a5; }
-	.sessions .acts { display:flex; gap:6px; }
+	.sessions .acts { display:flex; gap:6px; flex:none; }
 	.sessions .acts button { height:28px; padding:0 10px; font-size:12px; }
 	.sessions li.pick { height:auto; padding:8px 2px; flex-wrap:wrap; }
 	.pickrow { flex-basis:100%; display:flex; gap:6px; align-items:center; }
@@ -282,6 +282,35 @@
 	.planrow { flex-basis:100%; display:flex; gap:6px; align-items:center; padding-left:52px; min-width:0; }
 	.planrow .plantxt { flex:1; min-width:0; font-size:12px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 	.planrow button { height:24px; padding:0 8px; font-size:11.5px; flex:none; }
+	.sessions li.open { display:grid; grid-template-columns:42px minmax(0, 1fr) auto auto; align-items:center; column-gap:12px; row-gap:6px; height:auto; padding:6px 8px; }
+	.sessions li.open > .planrow { grid-column:1 / -1; }
+	.sessions .acts button.cancelplan { width:28px; height:28px; min-width:0; padding:0; margin:0; display:grid; place-items:center; align-self:center; color:var(--dim); }
+	.sessions .acts button.cancelplan:hover { color:var(--red-hi); border-color:rgba(225,6,0,.5); }
+	.sessions .acts button.cancelplan svg { width:14px; height:14px; }
+	.sessions .acts button.who { display:inline-flex; align-items:center; gap:4px; padding:0 8px; color:var(--dim); font-variant-numeric:tabular-nums; }
+	.sessions .acts button.who:hover, .sessions .acts button.who.on { color:var(--text); }
+	.sessions .acts button.who.on { border-color:var(--line-2); background:#252a32; }
+	.sessions .acts button.who .ic { display:grid; }
+	.sessions .acts button.who .ic svg { width:14px; height:14px; }
+	.sessions .acts button.who.going .ic { color:var(--ok); } .sessions .acts button.who.maybe .ic { color:var(--warn); }
+	.sessions .acts button.who .n { font-weight:600; min-width:7px; text-align:center; }
+	.planrow.whowrap { padding:2px 0 4px; }
+	.whobox { flex:1; min-width:0; background:rgba(255,255,255,.025); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+	.whohead { display:flex; align-items:center; justify-content:space-between; gap:10px; padding-bottom:10px; margin-bottom:10px; border-bottom:1px solid var(--line); font-size:12px; color:var(--dim); }
+	.whohead .seg { display:flex; gap:4px; }
+	.whohead .seg button { height:24px; padding:0 9px; font-size:11.5px; }
+	.whohead .seg button.going.on { background:var(--ok); border-color:var(--ok); color:#06210f; }
+	.whohead .seg button.maybe.on { background:var(--warn); border-color:var(--warn); color:#2a1d00; }
+	.whohead .seg button.no.on { background:#4b5160; border-color:#4b5160; color:#fff; }
+	.whocols { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:10px; }
+	.whocol .h { display:flex; align-items:center; gap:6px; white-space:nowrap; font-size:10.5px; letter-spacing:.05em; text-transform:uppercase; color:var(--dim); margin-bottom:7px; }
+	.whocol .h i { width:7px; height:7px; border-radius:50%; background:#4b5160; }
+	.whocol.going .h i { background:var(--ok); } .whocol.maybe .h i { background:var(--warn); }
+	.whocol .h b { font:600 10.5px/1 var(--ui); letter-spacing:0; color:var(--text); background:#20242b; border-radius:999px; padding:2px 6px; }
+	.whocol .person { display:flex; align-items:center; gap:7px; font-size:12.5px; padding:2px 0; min-width:0; }
+	.whocol .person span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+	.whocol .person .av { width:20px; height:20px; font-size:9.5px; }
+	.whocol .empty { font-size:12px; color:var(--faint); }
 	.calfoot { margin-top:auto; padding-top:10px; font-size:12px; color:var(--faint); }
 	#cal { position:relative; }
 	.calhead button.notifbtn { display:inline-grid; place-items:center; color:var(--dim); }
@@ -1054,6 +1083,7 @@ const PERSON = '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx=
 const personSVG = (extra, fill = "none") => `<svg viewBox="0 0 24 24" fill="${fill}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${PERSON}${extra}</svg>`;
 // Small icon buttons; the title doubles as the tooltip and the screen-reader label.
 const ICON = {
+	cross: '<path d="M7 7l10 10M17 7L7 17"/>',
 	userPlus: PERSON + '<path d="M19 8v6M22 11h-6"/>',
 	userMinus: PERSON + '<path d="M22 11h-6"/>',
 	toTeam: PERSON + '<path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
@@ -2304,6 +2334,7 @@ async function calAct(path, body) {
 	refreshCal();
 }
 
+const openWho = new Set(); // planned parties whose "who's coming" row is open (session key : plan)
 async function refreshCal() {
 	if (tab !== "cal") return;
 	let d;
@@ -2349,31 +2380,80 @@ async function refreshCal() {
 		const st = document.createElement("span"); st.className = "st";
 		const acts = document.createElement("div"); acts.className = "acts";
 		const planRows = [];
-		// answers to your plan, and friends' planned parties for this session with your answer (#24)
-		const tally = (rs) => { const n = (a) => rs.filter((r) => r.a === a); const parts = [];
-			for (const [a, w] of [["going", "going"], ["maybe", "maybe"], ["no", "not going"]]) if (n(a).length) parts.push(n(a).map((r) => r.me ? "you" : r.name).join(", ") + " " + w);
+		// A planned party: the status says when; "who" opens a row with who's coming (and, for someone
+		// else's party, your own answer). Your own plan: Cancel stays last (#24).
+		const own = x.plan && !x.plan.byHost ? x.plan : null;
+		const shared = x.shared || [];
+		const ANSWERS = [["going", "Going"], ["maybe", "Maybe"], ["no", "Not going"]];
+		const count = (rs) => { const parts = [];
+			for (const [a, w] of ANSWERS) { const n = rs.filter((r) => r.a === a).length; if (n) parts.push(n + " " + w.toLowerCase()); }
 			return parts.join(" · "); };
-		if (x.plan && x.rsvp && x.rsvp.length) planRows.push(el("div", { className: "planrow" }, el("span", { className: "plantxt", textContent: tally(x.rsvp) })));
-		for (const sp of x.shared || []) {
-			const mine = (sp.rsvp.find((r) => r.me) || {}).a || "";
-			const row = el("div", { className: "planrow" },
-				el("span", { className: "plantxt", textContent: sp.ownerName + "'s party " + whenFmt.format(new Date(sp.at * 1000)) + (sp.replay ? " (replay)" : "") + (sp.rsvp.length ? " · " + tally(sp.rsvp) : ""), title: "Party code " + sp.code }));
-			for (const [a, w] of [["going", "Going"], ["maybe", "Maybe"], ["no", "Not going"]]) {
-				const b = btn(w, mine === a ? "Click again to take your answer back" : "Tell " + sp.ownerName + " and the others: " + w.toLowerCase(), async () => {
-					try { await post("/api/plan/rsvp", { owner: sp.owner, plan: sp.id, answer: mine === a ? "" : a }); } catch (e) { toast("Couldn't answer", e.message, false); }
-					refreshCal();
-				}, "small" + (mine === a ? " primary" : ""));
-				b.setAttribute("aria-pressed", String(mine === a));
-				row.append(b);
+		const whoKey = (id) => x.key + ":" + id;
+		const face = (r) => avatar(r.name, null, true, r.me ? picOf("me") : picOf(r.id));
+		// the button: a person and how many are going (small, so long session names fit); your own answer as
+		// its colour on someone else's party. Open: the row below with everyone
+		const whoBtn = (id, rs, mine, title) => {
+			const open = openWho.has(whoKey(id));
+			const b = el("button", { className: "who" + (open ? " on" : "") + (mine ? " " + mine : ""), title,
+				onclick: () => { open ? openWho.delete(whoKey(id)) : openWho.add(whoKey(id)); refreshCal(); } });
+			const ic = el("span", { className: "ic" }); ic.innerHTML = svgOf(PERSON);
+			b.append(ic, el("span", { className: "n", textContent: rs.filter((r) => r.a === "going").length }));
+			b.setAttribute("aria-expanded", String(open));
+			b.setAttribute("aria-label", title);
+			return b;
+		};
+		// the open row: your answer (someone else's party) and who answered what, in three columns
+		const whoRow = (rs, answer) => {
+			const box = el("div", { className: "whobox" });
+			if (answer) {
+				const mine = (rs.find((r) => r.me) || {}).a || "";
+				const seg = el("div", { className: "seg", role: "group", ariaLabel: "Your answer" });
+				for (const [a, w] of ANSWERS) {
+					const b = btn(w, mine === a ? "Click again to take your answer back" : "Tell " + answer.ownerName + " and the others: " + w.toLowerCase(), async () => {
+						try { await post("/api/plan/rsvp", { owner: answer.owner, plan: answer.id, answer: mine === a ? "" : a }); } catch (e) { toast("Couldn't answer", e.message, false); }
+						refreshCal();
+					}, a + (mine === a ? " on" : ""));
+					b.setAttribute("aria-pressed", String(mine === a));
+					seg.append(b);
+				}
+				box.append(el("div", { className: "whohead" }, el("span", { textContent: answer.ownerName + "'s party · are you coming?" }), seg));
 			}
-			planRows.push(row);
-		}
+			const cols = el("div", { className: "whocols" });
+			for (const [a, w] of ANSWERS) {
+				const who = rs.filter((r) => r.a === a);
+				const col = el("div", { className: "whocol " + a }, el("div", { className: "h" }, el("i"), el("span", { textContent: w }), el("b", { textContent: who.length })));
+				if (!who.length) col.append(el("div", { className: "empty", textContent: "—" }));
+				for (const r of who) col.append(el("div", { className: "person" }, face(r), el("span", { textContent: r.me ? "You" : r.name })));
+				cols.append(col);
+			}
+			box.append(cols);
+			return el("div", { className: "planrow whowrap" }, box);
+		};
 		const planWord = guest ? "Propose" : "Plan";
-		if (x.plan) {
+		const plannedAlready = !!x.plan || shared.length > 0; // a guest doesn't propose what is planned already
+		if (own) {
 			st.className = "st planned";
-			st.textContent = (x.plan.replay ? "Replay " : "Planned ") + whenFmt.format(new Date(x.plan.at * 1000));
-			st.title = x.plan.byHost ? "Planned by the host: you watch along when it starts" : "Party code " + x.plan.code;
-			if (!x.plan.byHost) acts.append(btn("Cancel", "Cancel this planned party", () => calAct("/api/calendar/unplan", { id: x.plan.id })));
+			// live: the session's own time is in front already; a replay says when
+			st.textContent = own.replay ? "Replay " + whenFmt.format(new Date(own.at * 1000)) : "Planned";
+			st.title = "Your planned party, " + whenFmt.format(new Date(own.at * 1000)) + " · party code " + own.code;
+			const rs = x.rsvp || [];
+			acts.append(whoBtn("own", rs, "", (count(rs) || "No answers yet") + ": click to see who's coming"));
+			if (openWho.has(whoKey("own"))) planRows.push(whoRow(rs, null));
+			acts.append(iconBtn("cross", "Cancel this planned party", () => calAct("/api/calendar/unplan", { id: own.id }), "cancelplan"));
+		} else if ((x.plan && x.plan.byHost) || (shared.length && x.status !== "live")) {
+			// someone else's planned party (your host's, or a friend's or teammate's)
+			const sp = shared[0];
+			const at = sp ? sp.at : x.plan.at, replay = sp ? sp.replay : x.plan.replay;
+			st.className = "st planned";
+			st.textContent = replay ? "Replay " + whenFmt.format(new Date(at * 1000)) : "Planned";
+			st.title = (sp ? sp.ownerName + "'s party · code " + sp.code : "Planned by the host: you watch along when it starts") + " · " + whenFmt.format(new Date(at * 1000));
+			if (x.status === "soon" && notifyOK) acts.append(bell(x));
+			if (sp) {
+				const mine = (sp.rsvp.find((r) => r.me) || {}).a || "";
+				const word = (ANSWERS.find(([a]) => a === mine) || [])[1];
+				acts.append(whoBtn(sp.id, sp.rsvp, mine, sp.ownerName + "'s party · " + (word ? "you: " + word.toLowerCase() : "are you coming?") + (count(sp.rsvp) ? " · " + count(sp.rsvp) : "") + ": click to answer and see who's coming"));
+				if (openWho.has(whoKey(sp.id))) planRows.push(whoRow(sp.rsvp, sp));
+			}
 		} else if (x.proposed && x.status !== "live") {
 			st.className = "st planned"; st.textContent = "Proposed";
 			st.title = "You proposed it to the host; it waits for their answer";
@@ -2384,14 +2464,15 @@ async function refreshCal() {
 		} else if (x.status === "soon") {
 			st.textContent = inTime(start - now);
 			if (notifyOK) acts.append(bell(x));
-			acts.append(btn(planWord, guest ? "Propose the live session to the host, who plans it for the party" : hosting ? "Plan the live session for this party: everyone in it comes along when it starts" : "Plan a party for the live session: announced in Discord, a reminder 15 minutes before, and the party starts on its own", () => calAct("/api/calendar/plan", { session: x.key })));
+			if (!(guest && plannedAlready)) acts.append(btn(planWord, guest ? "Propose the live session to the host, who plans it for the party" : hosting ? "Plan the live session for this party: everyone in it comes along when it starts" : "Plan a party for the live session: announced in Discord, a reminder 15 minutes before, and the party starts on its own", () => calAct("/api/calendar/plan", { session: x.key })));
 		} else {
 			st.textContent = "Replay";
 			const wb = btn(hosting ? pickWord : "Watch", guest ? "Only the host picks the party's session" : hosting ? (pickWord === "Switch" ? "The whole party switches to this replay, from a minute before the start" : "The whole party watches this replay, from a minute before the start") : "Host a party on the replay now, from a minute before the start", () => calAct("/api/calendar/watch", { session: x.key }));
 			wb.disabled = guest;
 			acts.append(wb);
-			acts.append(btn(planWord, guest ? "Propose a replay at a time you pick to the host" : hosting ? "Plan a replay for this party at a time you pick" : "Plan a replay party at a time you pick", () => { picking = picking === x.key ? 0 : x.key; refreshCal(); }));
+			if (!(guest && plannedAlready)) acts.append(btn(planWord, guest ? "Propose a replay at a time you pick to the host" : hosting ? "Plan a replay for this party at a time you pick" : "Plan a replay party at a time you pick", () => { picking = picking === x.key ? 0 : x.key; refreshCal(); }));
 		}
+		if (planRows.length) li.classList.add("open");
 		li.append(nm, st, acts, ...planRows);
 		if (picking === x.key) {
 			li.classList.add("pick");

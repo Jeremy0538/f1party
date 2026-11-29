@@ -599,6 +599,22 @@ func (p *Party) hostLoop(ctx context.Context) {
 		at, clockOK := p.relayNow()
 		if err != nil {
 			p.set(func(s *Status) { s.MVOnline = false; s.Feed = nil; s.Status = err.Error() })
+			// MultiViewer isn't running (yet): the guests still hear about the plans and proposals. The last
+			// state goes again with them (or "no stream" when nothing was sent yet), only when they change; the
+			// relay keeps it for guests who join later.
+			p.hostProposals()
+			fs := lastSent
+			if fs.T == "" {
+				fs = FeedState{T: "state", None: true}
+			}
+			p.mu.Lock()
+			fs.PlanDone = append([]string(nil), p.planDone...)
+			p.mu.Unlock()
+			fs.Plans = hostPlans()
+			if clockOK && (plansKey(fs) != plansKey(lastSent) || lastSent.T == "") {
+				p.send(fs)
+				lastSent, lastSentAt = fs, time.Now()
+			}
 			continue
 		}
 		feed := mainFeed(ps, "")
