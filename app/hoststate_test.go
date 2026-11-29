@@ -44,3 +44,11 @@ func TestSwitchLimit(t *testing.T) {
 		t.Error("still refused a minute later")
 	}
 }
+
+// Time that just passes is not a clock jump (a real jump can't be faked in a test: Go keeps both clocks).
+func TestClockJumped(t *testing.T) {
+	a := time.Now()
+	if clockJumped(a, a.Add(5*time.Second)) || clockJumped(a, time.Now()) {
+		t.Fatal("normal time counted as a jump")
+	}
+}

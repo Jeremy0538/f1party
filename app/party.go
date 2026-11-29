@@ -156,6 +156,14 @@ type clockSample struct{ offset, rtt float64 }
 
 func nowMs() float64 { return float64(time.Now().UnixNano()) / 1e6 }
 
+// jumpSize: how much further the wall clock moved than the time that really passed (seconds; the monotonic
+// clock is what really passed while awake, so a sleep counts too). clockJumped: more than a second.
+func jumpSize(from, to time.Time) float64 {
+	return (float64(to.UnixNano()-from.UnixNano()) - float64(to.Sub(from))) / 1e9
+}
+
+func clockJumped(from, to time.Time) bool { return math.Abs(jumpSize(from, to)) > 1 }
+
 func NewParty(name, setup string) *Party {
 	off := loadConfig().AutoSyncOff
 	return &Party{st: Status{Mode: "idle", Name: name, Version: version, AutoSync: !off}, setup: setup, id: persistentID(), autoOff: off}
@@ -447,7 +455,21 @@ func (p *Party) readLoop(ctx context.Context, c *websocket.Conn) int {
 	pctx, pcancel := context.WithCancel(ctx)
 	defer pcancel()
 	go func() { // clock pings: fast at first, then every 5 s
+		last := time.Now()
 		for i := 0; pctx.Err() == nil; i++ {
+			// The computer's clock jumped (Windows time sync, the clock set by hand) or it slept: the samples
+			// measured against the old clock are wrong now. Start over with fast pings; until the first new
+			// one answers nobody acts on the clock (#25).
+			if t := time.Now(); clockJumped(last, t) {
+				log.Printf("clock: jumped or slept (%.1f s), measuring again", jumpSize(last, t))
+				p.mu.Lock()
+				p.samples = nil
+				p.mu.Unlock()
+				i = 0
+				last = t
+			} else {
+				last = t
+			}
 			p.send(map[string]any{"t": "ping", "c": nowMs()})
 			d := 5 * time.Second
 			if i < 6 {
