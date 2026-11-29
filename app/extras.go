@@ -15,11 +15,13 @@ import (
 func init() {
 	stopLights = restoreLights
 	afterSetupWindows = func() {
-		if loadConfig().PlaceOff {
-			return
+		// Nothing here moves the setup's own windows: the setup opens them right (restoreJS; see CLAUDE.md).
+		// The two app windows, placed before the setup opened, are checked once (and put back once if the
+		// viewer's layout moved its main window); then the seams are tidied.
+		if !loadConfig().PlaceOff {
+			showAppsChecked(1)
 		}
-		winPlaceApps()
-		winTidy()
+		winTidy() // square corners, no borders, no seams between the windows
 		winBattleOnTop()
 	}
 	settingsExtra = func(v map[string]any) {

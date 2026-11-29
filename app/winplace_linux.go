@@ -334,3 +334,6 @@ func winBattleOnTop() {
 		}
 	}
 }
+
+// winShowApps: Windows only for now (Hyprland places windows through its own rules).
+func winShowApps(string) (bool, bool) { return false, false }
