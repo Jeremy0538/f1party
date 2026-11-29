@@ -3,7 +3,8 @@ package main
 // The F1 calendar (OpenF1, public) in the app, and planned watch parties: plan a live session, or a replay at a
 // time you pick. Planning posts a Discord announcement with the time (Discord shows it in everyone's own time
 // zone) and the party code, a reminder follows 15 minutes before, and at the time the app hosts the party with
-// that code, opens the session and (for a replay) starts a minute before the session with the five lights.
+// that code five minutes early, opens the session and (for a replay) starts five minutes before the session
+// with the five lights, so everyone sees the F1 intro.
 // Plans only run while F1 Party runs (the tray is enough).
 
 import (
@@ -740,7 +741,7 @@ func (p *Party) jumpWhenLoaded(contentID, to string) {
 		if err != nil || mainFeed(ps, contentID) == nil {
 			continue
 		}
-		if to == "start" {
+		if to == "start" || to == "intro" {
 			if _, ok := sessionStart(); !ok {
 				continue
 			}
@@ -753,7 +754,7 @@ func (p *Party) jumpWhenLoaded(contentID, to string) {
 		}
 		return
 	}
-	p.SetNote("Session open. Start −1 min needs a setup with live timing")
+	p.SetNote("Session open. Jumping to just before the start needs a setup with live timing")
 }
 
 // Plan a watch party for a session: live at its start, or a replay at a time you pick (at = unix seconds).
@@ -836,13 +837,10 @@ func remindPlan(webhook, name string, pl *plan) error {
 	return postDiscord(webhook, text)
 }
 
-// planLead: a planned party starts this long before its time: a replay a minute early (it then starts a
-// minute before the session, with the lights), a live session five minutes early so everyone is in.
+// planLead: a planned party starts five minutes before its time, so everyone sees the F1 intro: a replay then
+// starts five minutes before the session (with the lights), a live session is open five minutes early.
 func planLead(pl plan) time.Duration {
-	if pl.Replay {
-		return time.Minute
-	}
-	return 5 * time.Minute
+	return introLead
 }
 
 // remindBefore: the reminder goes out this long before a planned party.
@@ -944,7 +942,7 @@ func (p *Party) startPlan(pl plan, c config) {
 			return
 		}
 		if contentID != "" {
-			p.jumpWhenLoaded(contentID, "start")
+			p.jumpWhenLoaded(contentID, "intro") // five minutes before the start: the F1 intro too
 		}
 	}()
 }
