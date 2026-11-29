@@ -85,6 +85,10 @@
 	main > div { width:100%; max-width:600px; }
 	/* too much to fit: the page scrolls inside its own column (a thin bar shows only when needed) */
 	main, aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#2a2e36 transparent; }
+	/* scrolled: the content fades out under the top (and the bottom) edge, so you see there is more */
+	main, aside, .mlist, #modalbody, .setpane {
+		-webkit-mask-image:linear-gradient(to bottom, transparent 0, #000 var(--fadetop, 0px), #000 calc(100% - var(--fadebot, 0px)), transparent 100%);
+		mask-image:linear-gradient(to bottom, transparent 0, #000 var(--fadetop, 0px), #000 calc(100% - var(--fadebot, 0px)), transparent 100%); }
 	main::-webkit-scrollbar, aside::-webkit-scrollbar { width:8px; }
 	main::-webkit-scrollbar-thumb, aside::-webkit-scrollbar-thumb { background:#2a2e36; border-radius:4px; }
 	main::-webkit-scrollbar-track, aside::-webkit-scrollbar-track { background:transparent; }
@@ -118,6 +122,11 @@
 	.hidden { display:none !important; }
 	.dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--faint); margin-right:7px; vertical-align:1px; }
 	.dot.ok { background:var(--ok); } .dot.warn { background:var(--warn); } .dot.bad { background:var(--bad); }
+	.checklist { list-style:none; margin:12px 0 0; padding:0; display:flex; flex-direction:column; gap:10px; }
+	.checklist li { display:flex; align-items:flex-start; gap:4px; }
+	.checklist li .dot { margin-top:6px; flex:none; }
+	.checklist .cstate { color:var(--dim); font-size:12px; } .checklist .cstate.problem { color:var(--bad); }
+	.checklist .caction { color:var(--text); }
 
 	/* not in a party */
 	#start { max-width:360px; }
@@ -261,19 +270,63 @@
 	.sessions li.day span { font-size:11.5px; color:var(--dim); }
 	.sessions li.next { background:rgba(225,6,0,.07); border-color:rgba(225,6,0,.35); }
 	.sessions li.done .nm b, .sessions li.done .tm { color:var(--dim); }
-	.sessions .tm { width:42px; flex:none; font:600 13px/1 var(--num); font-variant-numeric:tabular-nums; }
-	.sessions .nm { flex:1; min-width:0; }
-	.sessions .nm b { display:block; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+	.sessions .tm { width:42px; flex:none; font:600 13px/20px var(--num); font-variant-numeric:tabular-nums; position:relative; top:1.5px; } /* its digits sit high in the font */
+	.sessions .nm { flex:1; min-width:48px; }
+	.sessions .nm b { display:block; font-weight:600; line-height:20px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 	.sessions .nm span { font-size:12px; color:var(--dim); font-variant-numeric:tabular-nums; }
 	.sessions .st { font-size:12px; color:var(--dim); white-space:nowrap; font-variant-numeric:tabular-nums; }
+	.sessions li:not(.open) .st:empty { display:none; }
 	.sessions .st.live { color:var(--red-hi); font-weight:700; }
 	.sessions .st.planned { color:#7ee2a5; }
-	.sessions .acts { display:flex; gap:6px; }
+	.sessions .acts { display:flex; gap:6px; flex:none; }
 	.sessions .acts button { height:28px; padding:0 10px; font-size:12px; }
 	.sessions li.pick { height:auto; padding:8px 2px; flex-wrap:wrap; }
 	.pickrow { flex-basis:100%; display:flex; gap:6px; align-items:center; }
 	.pickrow input { height:28px; width:auto; flex:1; color-scheme:dark; }
 	.pickrow button { height:28px; font-size:12px; }
+	.planrow { flex-basis:100%; display:flex; gap:6px; align-items:center; padding-left:52px; min-width:0; }
+	.planrow .plantxt { flex:1; min-width:0; font-size:12px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+	.planrow button { height:24px; padding:0 8px; font-size:11.5px; flex:none; }
+	.sessions li.open { display:grid; grid-template-columns:42px minmax(0, 1fr) auto auto; align-items:center; column-gap:12px; row-gap:6px; height:auto; padding:6px 8px; }
+	.sessions li.open > .planrow { grid-column:1 / -1; }
+	.sessions .acts button.cancelplan { width:28px; height:28px; min-width:0; padding:0; margin:0; display:grid; place-items:center; align-self:center; color:var(--dim); }
+	.sessions .acts button.cancelplan:hover { color:var(--red-hi); border-color:rgba(225,6,0,.5); }
+	.sessions .acts button.cancelplan svg { width:14px; height:14px; }
+	.sessions .acts button.who { display:inline-flex; align-items:center; gap:4px; padding:0 8px; color:var(--dim); font-variant-numeric:tabular-nums; }
+	.sessions .acts button.who:hover, .sessions .acts button.who.on { color:var(--text); }
+	.sessions .acts button.who.on { border-color:var(--line-2); background:#252a32; }
+	.sessions .acts button.who .ic { display:grid; }
+	.sessions .acts button.who .ic svg { width:14px; height:14px; }
+	.sessions .acts button.who.going .ic { color:var(--ok); } .sessions .acts button.who.maybe .ic { color:var(--warn); }
+	.sessions .acts button.who .n { font-weight:600; min-width:7px; text-align:center; }
+	.gface { width:22px; height:22px; border-radius:50%; overflow:hidden; display:grid; gap:1px; background:var(--panel); flex:none; }
+	.gface.n2 { grid-template-columns:1fr 1fr; }
+	.gface.n3, .gface.n4 { grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; }
+	.gface.n3 .t:first-child { grid-row:1 / 3; }
+	.gface .t { position:relative; display:grid; place-items:center; min-width:0; min-height:0; overflow:hidden; font:600 9px/1 var(--ui); color:#fff; }
+	.gface .t img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+	.planrow.whowrap { padding:2px 0 4px; }
+	.sessions li.two { height:auto; min-height:40px; padding-top:5px; padding-bottom:5px; }
+	.sessions .nm .sub { display:flex; align-items:center; gap:5px; margin-top:2px; font-size:11.5px; color:var(--dim); white-space:nowrap; overflow:hidden; }
+	.sessions .nm .sub span { overflow:hidden; text-overflow:ellipsis; }
+	.sessions .nm .sub .gface { width:16px; height:16px; }
+	.sessions .nm .sub .gface .t { font-size:8px; color:#fff; }
+	.whobox { flex:1; min-width:0; background:rgba(255,255,255,.025); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+	.whohead { display:flex; align-items:center; justify-content:space-between; gap:10px; padding-bottom:10px; margin-bottom:10px; border-bottom:1px solid var(--line); font-size:12px; color:var(--dim); }
+	.whohead .seg { display:flex; gap:4px; }
+	.whohead .seg button { height:24px; padding:0 9px; font-size:11.5px; }
+	.whohead .seg button.going.on { background:var(--ok); border-color:var(--ok); color:#06210f; }
+	.whohead .seg button.maybe.on { background:var(--warn); border-color:var(--warn); color:#2a1d00; }
+	.whohead .seg button.no.on { background:#4b5160; border-color:#4b5160; color:#fff; }
+	.whocols { display:grid; grid-template-columns:repeat(3, minmax(max-content, 1fr)); gap:10px; }
+	.whocol .h { display:flex; align-items:center; gap:6px; white-space:nowrap; font-size:10.5px; letter-spacing:.05em; text-transform:uppercase; color:var(--dim); margin-bottom:7px; }
+	.whocol .h i { width:7px; height:7px; flex:none; border-radius:50%; background:#4b5160; }
+	.whocol.going .h i { background:var(--ok); } .whocol.maybe .h i { background:var(--warn); }
+	.whocol .h b { font:600 10.5px/1 var(--ui); letter-spacing:0; color:var(--text); background:#20242b; border-radius:999px; padding:2px 6px; }
+	.whocol .person { display:flex; align-items:center; gap:7px; font-size:12.5px; padding:2px 0; min-width:0; }
+	.whocol .person span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+	.whocol .person .av { width:20px; height:20px; font-size:9.5px; }
+	.whocol .empty { font-size:12px; color:var(--faint); }
 	.calfoot { margin-top:auto; padding-top:10px; font-size:12px; color:var(--faint); }
 	#cal { position:relative; }
 	.calhead button.notifbtn { display:inline-grid; place-items:center; color:var(--dim); }
@@ -518,6 +571,9 @@
 	.pcard .feedline { margin:8px 0 0; }
 	.pcard .feedline:has(#feed:empty):has(.gap:empty) { display:none; }
 	.mcard { margin-top:14px; display:flex; flex-direction:column; min-height:0; flex:1; }
+	.plancard { margin-top:14px; flex:none; }
+	.plancard .mlist li { min-height:40px; }
+	.plancard .acts { display:flex; gap:6px; flex:none; }
 	.mhead { display:flex; align-items:center; gap:8px; padding:9px 12px; border-bottom:1px solid var(--line); font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); }
 	.mhead .count { margin-left:auto; font:600 11px/1 var(--ui); letter-spacing:0; padding:3px 7px; border-radius:999px; background:#20242b; color:var(--text); text-transform:none; }
 	.mlist { list-style:none; margin:0; padding:2px 0; overflow-y:auto; min-height:0; scrollbar-width:thin; scrollbar-color:#2a2e36 transparent; }
@@ -685,6 +741,10 @@
 				</section>
 				<div class="note" id="note"></div>
 				<div class="error" id="syncerr"></div>
+				<section class="card plancard hidden" id="plancard">
+					<div class="mhead"><span>Planned for this party</span></div>
+					<ul class="mlist" id="planlist"></ul>
+				</section>
 				<section class="card mcard">
 					<div class="mhead"><span>In this party</span><span class="count" id="mcount"></span></div>
 					<ul class="mlist" id="members"></ul>
@@ -908,6 +968,27 @@ $("update").onclick = async () => {
 let updateURL = "", updateAuto = false;
 
 // Settings → Updates: which version you have, and a button that looks for a newer one right away.
+// System check: looks at everything F1 Party uses, only when you click (#23). Nothing is started or sent.
+function checkTab(group, hint) {
+	const list = el("ul", { className: "checklist" }), when = el("p", { className: "hint sethint", style: "margin:10px 0 0" });
+	const label = { ok: "OK", problem: "Problem", off: "Not set up", skip: "Not tested" };
+	const go = btn("Check now", "Looks at MultiViewer, the F1 Party server, F1 TV, Stream Deck, Ultimate F1 Viewer, Hue and Discord", async () => {
+		go.disabled = true; go.textContent = "Checking…"; when.textContent = "";
+		try {
+			const r = await post("/api/check");
+			list.replaceChildren(...r.results.map((x) => el("li", {},
+				el("span", { className: "dot " + (x.state === "ok" ? "ok" : x.state === "problem" ? "bad" : "") }),
+				el("div", {}, el("b", { textContent: x.name }), el("span", { className: "cstate " + x.state, textContent: " · " + label[x.state] }),
+					el("div", { className: "sethint", textContent: x.detail }),
+					x.action ? el("div", { className: "sethint caction", textContent: x.action }) : ""))));
+			when.textContent = "Checked at " + new Date(r.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+		} catch (e) { when.textContent = e.message || "The check didn't work"; }
+		go.disabled = false; go.textContent = "Check again";
+	}, "primary");
+	return el("div", {}, group("System check",
+		hint("Looks whether everything F1 Party uses is there and answers. It only looks: nothing is started, closed or sent, and your stream keeps playing."),
+		go, list, when));
+}
 function updatesTab(group, hint) {
 	const cur = el("b", { textContent: $("ver").textContent || "" });
 	const res = el("p", { className: "hint sethint", style: "margin:10px 0 0" });
@@ -1018,6 +1099,7 @@ const PERSON = '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx=
 const personSVG = (extra, fill = "none") => `<svg viewBox="0 0 24 24" fill="${fill}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${PERSON}${extra}</svg>`;
 // Small icon buttons; the title doubles as the tooltip and the screen-reader label.
 const ICON = {
+	cross: '<path d="M7 7l10 10M17 7L7 17"/>',
 	userPlus: PERSON + '<path d="M19 8v6M22 11h-6"/>',
 	userMinus: PERSON + '<path d="M22 11h-6"/>',
 	toTeam: PERSON + '<path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
@@ -1496,8 +1578,11 @@ async function refresh() {
 	try { s = await (await fetch("/api/status")).json(); }
 	catch { $("status").textContent = "F1 Party isn't running anymore"; return; }
 	// friends, teams or invites changed (the relay pokes F1 Party): fetch them now, not at the next 5 s refresh
-	if (s.peopleVer !== peopleVerSeen) { peopleVerSeen = s.peopleVer; refreshDiscord(); }
+	if (s.peopleVer !== peopleVerSeen) { peopleVerSeen = s.peopleVer; refreshDiscord(); if (tab === "cal") refreshCal(); }
 	const hadReqs = friendRequests().length; members = s.mode !== "idle" ? s.members || [] : [];
+	// the guests' proposals (host): shown in the calendar too; a new one redraws it
+	const props = JSON.stringify(s.mode === "host" ? s.proposals || [] : []);
+	if (props !== JSON.stringify(hostProps)) { hostProps = JSON.parse(props); refreshCal(); }
 	if (hadReqs || friendRequests().length) renderPeople();
 	savedName = s.name || ""; $("asname").textContent = savedName || "Guest"; myPicV = s.pic || "";
 	if ($("asav").dataset.for !== (savedName || "Guest") + "|" + myPicV) {
@@ -1572,6 +1657,7 @@ async function refresh() {
 	} else { gap.textContent = ""; gap.className = "gap"; }
 
 	renderMembers(s);
+	renderPlans(s);
 }
 // Who's in the party: a round initial, the name with a Host badge, what they're doing under it, the gap to
 // the host on the right; the host can hand the party over, anyone can send a friend request.
@@ -1591,6 +1677,40 @@ function toast(title, sub, ok = true) {
 }
 const CROWN = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 18h18v2H3zM3 7l5 4 4-6 4 6 5-4-2 9H5z"/></svg>';
 // Built again only when something it shows changed: not every half second, so a button under the mouse stays (#29).
+// The party's plans: a guest sees what the host planned and their own proposal; the host sees the guests'
+// proposals, to plan or turn down (the host's own plans are in the calendar).
+let plansKey = "";
+function renderPlans(s) {
+	const props = s.mode === "host" ? s.proposals || [] : [], plans = s.mode === "guest" ? s.plans || [] : [];
+	const mine = s.mode === "guest" ? s.proposed : null;
+	const key = JSON.stringify([props, plans, mine]);
+	if (key === plansKey) return;
+	plansKey = key;
+	const ul = $("planlist"); ul.innerHTML = "";
+	const when = (x) => (x.replay ? "Replay " : "Live ") + whenFmt.format(new Date(x.at * 1000));
+	const row = (title, sub, acts) => {
+		const li = el("li", {}, el("span", { className: "nm" }, el("span", { className: "top" }, el("b", { textContent: title })),
+			el("span", { className: "st", textContent: sub })));
+		if (acts) li.append(acts);
+		ul.append(li);
+	};
+	for (const x of plans) row(x.title, when(x) + " · planned by the host");
+	if (mine) {
+		const title = (plans.find((x) => x.session === mine.session) || {}).title || "Your proposal";
+		row(title, when(mine) + " · you proposed it, waiting for the host");
+	}
+	for (const x of props) {
+		const acts = el("span", { className: "acts" });
+		const answer = async (accept) => {
+			try { await post("/api/proposal", { key: x.key, accept }); } catch (e) { $("syncerr").textContent = e.message; }
+			refresh();
+		};
+		acts.append(btn("Plan", "Plan it for this party: everyone in it comes along when it starts", () => answer(true), "primary"),
+			btn("No", "Turn the proposal down", () => answer(false)));
+		row(x.title, x.name + " proposes it · " + when(x), acts);
+	}
+	$("plancard").classList.toggle("hidden", !ul.children.length);
+}
 let membersKey = "";
 function renderMembers(s) {
 	const ms = (s.members || []).slice().sort((a, b) => (b.role === "host") - (a.role === "host") || (b.me === true) - (a.me === true));
@@ -1704,6 +1824,7 @@ const setIcons = {
 	end: ico('<path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/>'),
 	updates: ico('<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>'),
 	downloads: ico('<path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/>'),
+	check: ico('<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16.5 9"/>'),
 };
 $("settingsbtn").onclick = () => openSettings();
 // opts.wizard: the first-start guide, one tab per step with Back and Next; opts.tab: open on that tab.
@@ -1764,6 +1885,7 @@ async function openSettings(opts = {}) {
 		end: ["End session", null],
 		updates: ["Updates", null],
 		downloads: ["Downloads", null],
+		check: ["System check", null],
 	};
 	tabs.sessions[1] = (() => {
 			const setups = c.setups || [], layouts = c.uf1Layouts || [], uf1For = { ...(c.uf1For || {}) };
@@ -1946,6 +2068,7 @@ async function openSettings(opts = {}) {
 			desk ? check("closeDesktop", c.closeDesktop, win ? "The F1 desktop" : "The F1 workspace", win ? "Anything else still on it moves to the desktop next to it" : "Anything else still on it moves back to the workspace you came from") : null));
 	tabs.updates[1] = updatesTab(group, hint);
 	tabs.downloads[1] = downloadsTab(group, hint);
+	tabs.check[1] = checkTab(group, hint);
 	// The menu on the left: one subject per item, Updates apart at the bottom.
 	const bar = el("nav", { className: "setnav", role: "tablist" }), pane = el("div", { className: "setpane" });
 	const show = (k) => { setTab = k; for (const b of bar.querySelectorAll("button")) b.setAttribute("aria-selected", String(b.dataset.k === k));
@@ -1985,7 +2108,7 @@ async function openSettings(opts = {}) {
 		return;
 	}
 	// The guide: every subject in order, without Updates; Finish saves everything at once.
-	const steps = Object.keys(tabs).filter((k) => k !== "updates" && k !== "downloads");
+	const steps = Object.keys(tabs).filter((k) => k !== "updates" && k !== "downloads" && k !== "check");
 	const intro = {
 		party: "Welcome to F1 Party! Let's go through the settings once, so everything works the way you like. You can change all of it later under the gear at the top right.",
 		sessions: "How a session opens: with one of your MultiViewer setups, the Stream Deck plugin, or just F1 Live.",
@@ -2218,7 +2341,9 @@ async function calAct(path, body) {
 	$("calerr").textContent = ""; $("calhint").textContent = "";
 	try {
 		const res = await post(path, body); picking = 0;
-		if (path.endsWith("/plan") && res && !res.announced) {
+		if (path.endsWith("/plan") && res && res.proposed) {
+			$("calhint").textContent = "Proposed to the host. When they plan it, it shows here and in the party.";
+		} else if (path.endsWith("/plan") && res && !res.announced) {
 			$("calerr").textContent = webhookSet
 				? "Planned. Discord didn't take the announcement yet; F1 Party tries again in a moment."
 				: "Planned, but not posted to Discord: join a team (or set your own Discord channel) under Teams and it's posted right away.";
@@ -2228,6 +2353,22 @@ async function calAct(path, body) {
 	refreshCal();
 }
 
+let hostProps = []; // host: the guests' open proposals (from the status)
+const openWho = new Set(); // planned parties whose "who's coming" row is open (session key : plan)
+// One round picture of who's going: one person whole, two side by side, three as a half and two quarters,
+// four or more as quarters (the first four; the number next to it says how many).
+function groupFace(rs) {
+	const n = rs.length, shown = rs.slice(0, 4);
+	const g = el("span", { className: "gface n" + Math.min(n, 4) });
+	for (const r of shown) {
+		let h = 0; for (const c of r.name || "?") h = (h * 31 + c.charCodeAt(0)) % 360;
+		const t = el("span", { className: "t", style: `background:hsl(${h} 42% 34%)`, textContent: n <= 2 ? (r.name || "?").trim().charAt(0).toUpperCase() : "" });
+		const pic = r.me ? picOf("me") : picOf(r.id);
+		if (pic) t.append(picImg(pic));
+		g.append(t);
+	}
+	return g;
+}
 async function refreshCal() {
 	if (tab !== "cal") return;
 	let d;
@@ -2272,11 +2413,103 @@ async function refreshCal() {
 		li.append(tm);
 		const st = document.createElement("span"); st.className = "st";
 		const acts = document.createElement("div"); acts.className = "acts";
-		if (x.plan) {
+		const planRows = [];
+		// A planned party: the status says when; "who" opens a row with who's coming (and, for someone
+		// else's party, your own answer). Your own plan: Cancel stays last (#24).
+		const own = x.plan && !x.plan.byHost ? x.plan : null;
+		const shared = x.shared || [];
+		const ANSWERS = [["going", "Going"], ["maybe", "Maybe"], ["no", "Not going"]];
+		const count = (rs) => { const parts = [];
+			for (const [a, w] of ANSWERS) { const n = rs.filter((r) => r.a === a).length; if (n) parts.push(n + " " + w.toLowerCase()); }
+			return parts.join(" · "); };
+		const whoKey = (id) => x.key + ":" + id;
+		const face = (r) => avatar(r.name, null, true, r.me ? picOf("me") : picOf(r.id));
+		// the button: a person and how many are going (small, so long session names fit); your own answer as
+		// its colour on someone else's party. Open: the row below with everyone
+		const whoBtn = (id, rs, mine, title) => {
+			const open = openWho.has(whoKey(id));
+			const b = el("button", { className: "who" + (open ? " on" : "") + (mine ? " " + mine : ""), title,
+				onclick: () => { open ? openWho.delete(whoKey(id)) : openWho.add(whoKey(id)); refreshCal(); } });
+			const going = rs.filter((r) => r.a === "going");
+			if (going.length) b.append(groupFace(going));
+			else { const ic = el("span", { className: "ic" }); ic.innerHTML = svgOf(PERSON); b.append(ic); }
+			b.append(el("span", { className: "n", textContent: going.length }));
+			b.setAttribute("aria-expanded", String(open));
+			b.setAttribute("aria-label", title);
+			return b;
+		};
+		// the open row: your answer (someone else's party) and who answered what, in three columns
+		const whoRow = (rs, answer) => {
+			const box = el("div", { className: "whobox" });
+			if (answer) {
+				const mine = (rs.find((r) => r.me) || {}).a || "";
+				const seg = el("div", { className: "seg", role: "group", ariaLabel: "Your answer" });
+				for (const [a, w] of ANSWERS) {
+					const b = btn(w, mine === a ? "Click again to take your answer back" : "Tell " + answer.ownerName + " and the others: " + w.toLowerCase(), async () => {
+						try { await post("/api/plan/rsvp", { owner: answer.owner, plan: answer.id, answer: mine === a ? "" : a }); } catch (e) { toast("Couldn't answer", e.message, false); }
+						refreshCal();
+					}, a + (mine === a ? " on" : ""));
+					b.setAttribute("aria-pressed", String(mine === a));
+					seg.append(b);
+				}
+				box.append(el("div", { className: "whohead" }, el("span", { textContent: answer.ownerName + "'s party · are you coming?" }), seg));
+			}
+			const cols = el("div", { className: "whocols" });
+			for (const [a, w] of ANSWERS) {
+				const who = rs.filter((r) => r.a === a);
+				const col = el("div", { className: "whocol " + a }, el("div", { className: "h" }, el("i"), el("span", { textContent: w }), el("b", { textContent: who.length })));
+				if (!who.length) col.append(el("div", { className: "empty", textContent: "—" }));
+				for (const r of who) col.append(el("div", { className: "person" }, face(r), el("span", { textContent: r.me ? "You" : r.name })));
+				cols.append(col);
+			}
+			box.append(cols);
+			return el("div", { className: "planrow whowrap" }, box);
+		};
+		// host: guests propose this session; Plan plans it (they're going), No turns it down
+		const props = hosting && !own ? hostProps.filter((p) => p.session === x.key) : [];
+		const answerProps = async (accept) => {
+			try { for (const pr of accept ? props.slice(0, 1) : props) await post("/api/proposal", { key: pr.key, accept }); }
+			catch (e) { $("calerr").textContent = e.message; }
+			if (accept) for (const pr of props.slice(1)) post("/api/proposal", { key: pr.key, accept: false }).catch(() => {});
+			refresh(); refreshCal();
+		};
+		const planWord = guest ? "Propose" : "Plan";
+		const plannedAlready = !!x.plan || shared.length > 0; // a guest doesn't propose what is planned already
+		if (own) {
 			st.className = "st planned";
-			st.textContent = (x.plan.replay ? "Replay " : "Planned ") + whenFmt.format(new Date(x.plan.at * 1000));
-			st.title = "Party code " + x.plan.code;
-			acts.append(btn("Cancel", "Cancel this planned party", () => calAct("/api/calendar/unplan", { id: x.plan.id })));
+			// live: the session's own time is in front already; a replay says when
+			st.textContent = own.replay ? "Replay " + whenFmt.format(new Date(own.at * 1000)) : "Planned";
+			st.title = "Your planned party, " + whenFmt.format(new Date(own.at * 1000)) + " · party code " + own.code;
+			const rs = x.rsvp || [];
+			acts.append(whoBtn("own", rs, "", (count(rs) || "No answers yet") + ": click to see who's coming"));
+			if (openWho.has(whoKey("own"))) planRows.push(whoRow(rs, null));
+			acts.append(iconBtn("cross", "Cancel this planned party", () => calAct("/api/calendar/unplan", { id: own.id }), "cancelplan"));
+		} else if (props.length) {
+			// under the name: who proposed it, as going (they are, once you plan it)
+			const pr = props[0], names = [...new Set(props.map((p) => p.name))];
+			const sub = el("span", { className: "sub", title: names.join(", ") + " proposed it" + (pr.replay ? " as a replay, " + whenFmt.format(new Date(pr.at * 1000)) : ", live") },
+				groupFace(props.map((p) => ({ name: p.name, id: p.key.split(".")[0] }))),
+				el("span", { textContent: (names.length > 2 ? names.length + " people" : names.join(" & ")) + " · going" + (pr.replay ? " · replay " + whenFmt.format(new Date(pr.at * 1000)) : "") }));
+			nm.append(sub); li.classList.add("two");
+			acts.append(btn("Plan", "Plan it for this party: " + names.join(" and ") + (names.length > 1 ? " are" : " is") + " going, everyone in the party comes along", () => answerProps(true), "primary"),
+				btn("No", "Turn the proposal down", () => answerProps(false)));
+		} else if ((x.plan && x.plan.byHost) || (shared.length && x.status !== "live")) {
+			// someone else's planned party (your host's, or a friend's or teammate's)
+			const sp = shared[0];
+			const at = sp ? sp.at : x.plan.at, replay = sp ? sp.replay : x.plan.replay;
+			st.className = "st planned";
+			st.textContent = replay ? "Replay " + whenFmt.format(new Date(at * 1000)) : "Planned";
+			st.title = (sp ? sp.ownerName + "'s party · code " + sp.code : "Planned by the host: you watch along when it starts") + " · " + whenFmt.format(new Date(at * 1000));
+			if (x.status === "soon" && notifyOK) acts.append(bell(x));
+			if (sp) {
+				const mine = (sp.rsvp.find((r) => r.me) || {}).a || "";
+				const word = (ANSWERS.find(([a]) => a === mine) || [])[1];
+				acts.append(whoBtn(sp.id, sp.rsvp, mine, sp.ownerName + "'s party · " + (word ? "you: " + word.toLowerCase() : "are you coming?") + (count(sp.rsvp) ? " · " + count(sp.rsvp) : "") + ": click to answer and see who's coming"));
+				if (openWho.has(whoKey(sp.id))) planRows.push(whoRow(sp.rsvp, sp));
+			}
+		} else if (x.proposed && x.status !== "live") {
+			st.className = "st planned"; st.textContent = "Proposed";
+			st.title = "You proposed it to the host; it waits for their answer";
 		} else if (x.status === "live") {
 			st.className = "st live"; st.textContent = "LIVE";
 			const wb = btn(hosting ? pickWord : "Watch now", guest ? "Only the host picks the party's session" : hosting ? (pickWord === "Switch" ? "The whole party switches to the live session" : "The whole party watches the live session") : "Host a party on the live session", () => liveStartDialog(x.key, (w.meeting.name || "").replace("Grand Prix", "GP") + " · " + x.name), "primary");
@@ -2284,22 +2517,23 @@ async function refreshCal() {
 		} else if (x.status === "soon") {
 			st.textContent = inTime(start - now);
 			if (notifyOK) acts.append(bell(x));
-			if (mode === "idle") acts.append(btn("Plan", "Plan a party for the live session: announced in Discord, a reminder 15 minutes before, and the party starts on its own", () => calAct("/api/calendar/plan", { session: x.key })));
+			if (!(guest && plannedAlready)) acts.append(btn(planWord, guest ? "Propose the live session to the host, who plans it for the party" : hosting ? "Plan the live session for this party: everyone in it comes along when it starts" : "Plan a party for the live session: announced in Discord, a reminder 15 minutes before, and the party starts on its own", () => calAct("/api/calendar/plan", { session: x.key })));
 		} else {
-			st.textContent = "Replay";
+			st.textContent = ""; // over: the grey row says so, its buttons say what you can do
 			const wb = btn(hosting ? pickWord : "Watch", guest ? "Only the host picks the party's session" : hosting ? (pickWord === "Switch" ? "The whole party switches to this replay, from a minute before the start" : "The whole party watches this replay, from a minute before the start") : "Host a party on the replay now, from a minute before the start", () => calAct("/api/calendar/watch", { session: x.key }));
 			wb.disabled = guest;
 			acts.append(wb);
-			if (mode === "idle") acts.append(btn("Plan", "Plan a replay party at a time you pick", () => { picking = picking === x.key ? 0 : x.key; refreshCal(); }));
+			if (!(guest && plannedAlready)) acts.append(btn(planWord, guest ? "Propose a replay at a time you pick to the host" : hosting ? "Plan a replay for this party at a time you pick" : "Plan a replay party at a time you pick", () => { picking = picking === x.key ? 0 : x.key; refreshCal(); }));
 		}
-		li.append(nm, st, acts);
+		if (planRows.length) li.classList.add("open");
+		li.append(nm, st, acts, ...planRows);
 		if (picking === x.key) {
 			li.classList.add("pick");
 			const row = document.createElement("div"); row.className = "pickrow";
 			const inp = Object.assign(document.createElement("input"), { type: "datetime-local", value: defaultReplayTime(end) });
 			inp.setAttribute("aria-label", "Replay time");
 			row.append(inp,
-				btn("Plan replay", "", () => calAct("/api/calendar/plan", { session: x.key, at: Math.floor(new Date(inp.value).getTime() / 1000) }), "primary"),
+				btn(guest ? "Propose replay" : "Plan replay", "", () => calAct("/api/calendar/plan", { session: x.key, at: Math.floor(new Date(inp.value).getTime() / 1000) }), "primary"),
 				btn("Cancel", "", () => { picking = 0; refreshCal(); }));
 			li.append(row);
 		}
@@ -2405,6 +2639,17 @@ $("notifymode").onchange = async () => { await post("/api/calendar/notify", { mo
 
 refreshMV(); refreshDiscord(); refreshSession();
 setInterval(refreshCal, 30000);
+// Edge fades: a scrolling area that is scrolled down fades at its top, one with more below at its bottom.
+const FADE_AREAS = "main, aside, .mlist, #modalbody, .setpane";
+function edgeFade(e) {
+	if (!e || !e.matches || !e.matches(FADE_AREAS)) return;
+	const more = e.scrollHeight - e.clientHeight - e.scrollTop;
+	e.style.setProperty("--fadetop", e.scrollTop > 2 ? Math.min(28, e.scrollTop) + "px" : "0px");
+	e.style.setProperty("--fadebot", more > 2 ? Math.min(28, more) + "px" : "0px");
+}
+document.addEventListener("scroll", (ev) => edgeFade(ev.target), true);
+setInterval(() => { if (!document.hidden) document.querySelectorAll(FADE_AREAS).forEach(edgeFade); }, 500);
+addEventListener("resize", () => document.querySelectorAll(FADE_AREAS).forEach(edgeFade));
 // While the window is hidden (in the tray) it asks less often; the party itself runs in F1 Party, not here (#29).
 setInterval(() => { if (!document.hidden) refreshSession(); }, 2000);
 (function statusLoop() { refresh().catch(() => {}).finally(() => setTimeout(statusLoop, document.hidden ? 2000 : 500)); })();

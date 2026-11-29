@@ -32,3 +32,56 @@ Nothing else may move, resize, re-fullscreen or re-stack windows after the setup
 because the setup opens it always on top, not because something pushes other windows back.
 
 The same holds for the F1 Race Control Stream Deck plugin, which opens the same setups.
+
+## General notes
+
+Notes for anyone (human or AI agent) working on this repo. Read README.md first for what the app does and how sync works.
+
+### What it is
+
+Two parts:
+
+- app/: one Go program (module f1party, Go 1.27, only dependency github.com/coder/websocket). It serves a local page at http://127.0.0.1:47821 (ui.html, embedded with go:embed) and talks to the MultiViewer running on the same computer through its GraphQL API at http://localhost:10101/api/graphql.
+- relay/: Cloudflare Worker plus one Durable Object (class Room) per party code. TypeScript, deployed with wrangler to the route jeremyklootwijk.nl/f1party/*. Live endpoint: wss://jeremyklootwijk.nl/f1party/ws.
+
+### Files
+
+- app/main.go: HTTP server for the local page, /api endpoints (including /api/quit), party code generator, opens the browser, config in the user config dir (f1party/config.json).
+- app/mv.go: MultiViewer GraphQL calls (players, playerCreate, playerSeek, playerPause, playerSync) and picking the world feed (INTERNATIONAL, else F1 LIVE).
+- app/party.go: websocket connection with backoff, clock sync (ping/pong, lowest round trip of the last 12 samples), hostLoop (reads and broadcasts the feed state) and guestLoop (follows the host). The tuning constants (tolerance, liveAhead, seekSettle, lead) are at the top of guestLoop.
+- app/ui.html: the whole UI, plain HTML and JS, no build step.
+- relay/src/index.ts: message types ping, state, report. Messages over 4096 bytes are dropped.
+
+### Rules
+
+- The app must stay a single static binary per platform with no installer and no runtime dependencies. Build with CGO_ENABLED=0 (build.sh does this). Do not add GUI toolkits or cgo.
+- It has to work on Windows, macOS and Linux. Anything platform specific (opening the browser, paths) goes through runtime.GOOS or os.UserConfigDir, never hardcoded Linux paths.
+- Users are non-technical friends. UI text is short, plain English.
+- The app and the relay must stay compatible. If you change a message shape, keep the old one working or bump the version and release both together.
+- Never commit dist/, relay/node_modules/ or relay/.wrangler/ (already in .gitignore).
+- README.md is plain text: no emoji or decorative symbols.
+
+### Build and test
+
+    ./build.sh                  # all four binaries into dist/
+    cd app && go vet ./...
+
+Local test without touching the live relay:
+
+    cd relay && npx wrangler dev --port 8787 --local
+    F1PARTY_RELAY=ws://localhost:8787/f1party/ws F1PARTY_NOBROWSER=1 F1PARTY_PORT=47821 ./dist/F1Party-linux
+
+Use a second F1PARTY_PORT (for example 47822) to run a host and a guest on one machine. Real sync testing needs MultiViewer open and signed in with F1 TV.
+
+Known gap: sync during a real live session has not been tested yet (only replays). Be careful with changes to the live branch of guestLoop and say so if you can't test them.
+
+### Releases and deploy
+
+- Releases are automatic: every push to master (except pushes that only touch docs/, relay/ or Markdown) runs .github/workflows/build.yml, which takes the newest vX.Y.Z tag plus one minor (1.5.0 -> 1.6.0), builds Windows and Linux with that version baked in, and publishes the GitHub release. Do not create releases by hand. For a specific version (a major bump), push a tag like v2.0.0 instead. var version in app/main.go is only the fallback for local builds. The README download links point to releases/latest, so the file names must stay the same.
+- Relay deploy (needs access to the Cloudflare account that owns jeremyklootwijk.nl): cd relay && npx wrangler deploy. Only the repo owner can do this. Other contributors test against wrangler dev.
+
+### Branches
+
+- Work on the dev branch, never commit straight to master: every push to master publishes a release. Merge dev into master only when the user asks for a release.
+
+- Per platform (Linux, Windows, cloud): read PLATFORMS.md first; PARITY.md says what works where.

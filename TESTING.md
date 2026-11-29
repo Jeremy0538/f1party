@@ -53,6 +53,7 @@ Automatic tests (go test ./... in app/) cover the logic. This list is for what o
 - [ ] Notifications (the bell): "Notify me" and "When" can be changed and are kept after a restart.
 - [ ] Watch now / Watch on a session: a party starts on it; as a guest the buttons say only the host picks.
 - [ ] Plan / Plan replay: the planned party shows up, and starts at its time.
+- [ ] (2 people) RSVP (#24): A plans a party; B (friend or teammate) sees it on that session in the calendar, answers Going, then Maybe, then clicks Maybe again to take it back. A and B both see the same names and answers; restart B and the answer is still there. A cancels: it is gone for B. B can join the party whatever B answered.
 
 ## 5. Friends
 
@@ -94,6 +95,7 @@ Automatic tests (go test ./... in app/) cover the logic. This list is for what o
 - [ ] Save: Settings closes and "Settings saved" pops up at the bottom.
 - [ ] Change something, then Cancel (or press Escape): a bar asks "Close without saving them?" with Keep editing, Don't save and Save; the normal buttons are hidden meanwhile. Each of the three does what it says.
 - [ ] Change nothing, then Cancel: Settings closes straight away, no question.
+- [ ] System check (#23): with everything set up, with MultiViewer closed, with the network off and with an optional app missing. Each line says OK / Problem / Not set up / Not tested correctly, a problem says what to do, Check again recovers, and a playing stream keeps playing.
 
 ## 8. Apps F1 Party works with
 

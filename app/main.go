@@ -334,6 +334,10 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 		writeJSON(w, map[string]bool{"ok": true})
 	})
 	// MultiViewer itself: running, setup support (debug port), its setups and the one chosen here.
+	// System check (Settings → Check): runs only when asked (#23).
+	mux.HandleFunc("POST /api/check", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, runSystemCheck())
+	})
 	mux.HandleFunc("GET /api/mv", func(w http.ResponseWriter, r *http.Request) {
 		running := mvRunning()
 		out := map[string]any{"installed": mvInstalled(), "running": running, "setupsReady": running && mvDebugReady(),
@@ -594,6 +598,18 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 			return
 		}
 		c := loadConfig()
+		// a guest sees what the host planned for the party (over their own plan of that session) and their own proposal
+		if st := party.Snapshot(); st.Mode == "guest" {
+			for i := range wk.Sessions {
+				x := &wk.Sessions[i]
+				for _, hp := range st.Plans {
+					if hp.Session == x.Key {
+						x.Plan = &plan{Session: hp.Session, Title: hp.Title, At: hp.At, Replay: hp.Replay, ByHost: true}
+					}
+				}
+				x.Proposed = st.Proposed != nil && st.Proposed.Session == x.Key
+			}
+		}
 		writeJSON(w, map[string]any{"weekend": wk, "webhookSet": c.Webhook != "", "notify": c.Notify, "leads": notifyLeads(c),
 			"notifications": sendNotification != nil})
 	})
@@ -628,12 +644,38 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 			At      int64
 		}
 		json.NewDecoder(r.Body).Decode(&in)
-		pl, err := Plan(in.Session, in.At, cleanName(loadConfig().Name))
+		// Only the host plans for a party: a guest proposes it to the host (planparty.go).
+		st := party.Snapshot()
+		if st.Mode == "guest" {
+			if err := party.Propose(in.Session, in.At); err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			writeJSON(w, map[string]bool{"proposed": true})
+			return
+		}
+		code := ""
+		if st.Mode == "host" {
+			code = st.Code // the party you host now: its guests come along when it starts
+		}
+		pl, err := Plan(in.Session, in.At, cleanName(loadConfig().Name), code)
 		if err != nil {
 			http.Error(w, err.Error(), 400)
 			return
 		}
+		if st.Mode == "host" {
+			party.proposalsPlanned(in.Session) // a guest proposed it: they're going
+		}
 		writeJSON(w, pl)
+	})
+	// The host plans a guest's proposal, or turns it down.
+	mux.HandleFunc("POST /api/proposal", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Key    string
+			Accept bool
+		}
+		json.NewDecoder(r.Body).Decode(&in)
+		replyErr(w, party.AnswerProposal(in.Key, in.Accept))
 	})
 	mux.HandleFunc("POST /api/calendar/notify", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Mode string }
@@ -660,6 +702,16 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 		writeJSON(w, map[string]bool{"on": ToggleNotify(in.Session)})
 	})
 	// Friends: ask someone in the party (or accept their request), the list, remove one.
+	// RSVP to a planned party (#24): going, maybe, no, or "" to take it back
+	mux.HandleFunc("POST /api/plan/rsvp", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Owner, Plan, Answer string }
+		json.NewDecoder(r.Body).Decode(&in)
+		if err := party.planAnswer(in.Owner, in.Plan, in.Answer); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	})
 	mux.HandleFunc("POST /api/friend/ask", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ ID string }
 		json.NewDecoder(r.Body).Decode(&in)
@@ -1051,14 +1103,17 @@ func saveConfig(c config) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil && !errors.Is(err, os.ErrExist) {
 		return
 	}
-	// written next to it and then swapped in, so nobody ever reads a half-written file
+	// written next to it and then swapped in, so nobody ever reads a half-written file. Only you may read it:
+	// it holds the app's secret and the Discord webhooks (#22); an older file gets that too on its next save.
 	b, _ := json.Marshal(c)
 	tmp := p + ".tmp"
-	if os.WriteFile(tmp, b, 0o644) != nil {
+	os.Remove(tmp)
+	if os.WriteFile(tmp, b, 0o600) != nil {
 		return
 	}
 	if os.Rename(tmp, p) != nil { // the file held open for a moment (a virus scanner): write it in place
 		os.Remove(tmp)
-		_ = os.WriteFile(p, b, 0o644)
+		_ = os.WriteFile(p, b, 0o600)
+		_ = os.Chmod(p, 0o600)
 	}
 }
