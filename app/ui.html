@@ -85,6 +85,10 @@
 	main > div { width:100%; max-width:600px; }
 	/* too much to fit: the page scrolls inside its own column (a thin bar shows only when needed) */
 	main, aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#2a2e36 transparent; }
+	/* scrolled: the content fades out under the top (and the bottom) edge, so you see there is more */
+	main, aside, .mlist, #modalbody, .setpane {
+		-webkit-mask-image:linear-gradient(to bottom, transparent 0, #000 var(--fadetop, 0px), #000 calc(100% - var(--fadebot, 0px)), transparent 100%);
+		mask-image:linear-gradient(to bottom, transparent 0, #000 var(--fadetop, 0px), #000 calc(100% - var(--fadebot, 0px)), transparent 100%); }
 	main::-webkit-scrollbar, aside::-webkit-scrollbar { width:8px; }
 	main::-webkit-scrollbar-thumb, aside::-webkit-scrollbar-thumb { background:#2a2e36; border-radius:4px; }
 	main::-webkit-scrollbar-track, aside::-webkit-scrollbar-track { background:transparent; }
@@ -2608,6 +2612,17 @@ $("notifymode").onchange = async () => { await post("/api/calendar/notify", { mo
 
 refreshMV(); refreshDiscord(); refreshSession();
 setInterval(refreshCal, 30000);
+// Edge fades: a scrolling area that is scrolled down fades at its top, one with more below at its bottom.
+const FADE_AREAS = "main, aside, .mlist, #modalbody, .setpane";
+function edgeFade(e) {
+	if (!e || !e.matches || !e.matches(FADE_AREAS)) return;
+	const more = e.scrollHeight - e.clientHeight - e.scrollTop;
+	e.style.setProperty("--fadetop", e.scrollTop > 2 ? Math.min(28, e.scrollTop) + "px" : "0px");
+	e.style.setProperty("--fadebot", more > 2 ? Math.min(28, more) + "px" : "0px");
+}
+document.addEventListener("scroll", (ev) => edgeFade(ev.target), true);
+setInterval(() => { if (!document.hidden) document.querySelectorAll(FADE_AREAS).forEach(edgeFade); }, 500);
+addEventListener("resize", () => document.querySelectorAll(FADE_AREAS).forEach(edgeFade));
 // While the window is hidden (in the tray) it asks less often; the party itself runs in F1 Party, not here (#29).
 setInterval(() => { if (!document.hidden) refreshSession(); }, 2000);
 (function statusLoop() { refresh().catch(() => {}).finally(() => setTimeout(statusLoop, document.hidden ? 2000 : 500)); })();
