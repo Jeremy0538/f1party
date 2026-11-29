@@ -13,6 +13,7 @@ type newsItem struct {
 }
 
 var whatsNew = []newsItem{
+	{"1.21.0", "Live sessions: a guest ahead of or behind the host now really gets in sync. F1 Party moves MultiViewer's target latency to match the host (MultiViewer undid a jump), and puts it back when you leave the party.", ""},
 	{"1.19.0", "Planned parties show up in your friends' and teammates' calendar: they answer Going, Maybe or Not going, and everyone invited sees who comes. Answering never stops anyone from joining.", ""},
 	{"1.19.0", "Settings → System check looks whether MultiViewer, the F1 Party server, F1 TV, Stream Deck, Ultimate F1 Viewer, Hue and Discord are there and answer, and says what to do when one isn't. It only looks: nothing starts or gets sent.", "check"},
 	{"1.18.0", "A planned live party waits for F1 TV's session stream when it opens five minutes early (during the pre-show), and opens it as soon as it goes live, so you see the F1 intro.", ""},

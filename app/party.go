@@ -779,7 +779,17 @@ func (p *Party) guestLoop(ctx context.Context) {
 		mirroredAt     time.Time // we last paused/played to match the host
 		onboardsAt     time.Time // last check of the onboards against the main stream
 		skipNoteUntil  time.Time // this guest skipped: say only the host can, until then
+		// live: the guest follows the host by MultiViewer's target latency (see mvSetTargetLatency)
+		latencyOK   = true // it can be read and set (MultiViewer's debug port); false: seek instead
+		origLatency float64 // the target latency before this party changed it, put back on leaving
 	)
+	defer func() {
+		if origLatency > 0 {
+			if cur, err := mvTargetLatency(); err == nil && cur != origLatency {
+				_, _ = mvSetTargetLatency(origLatency)
+			}
+		}
+	}()
 	// askPlugin hands the opening of the host's session to the Stream Deck plugin (at most every 10 s).
 	askPlugin := func(host *FeedState) {
 		if time.Now().Before(pluginRetry) {
@@ -1133,8 +1143,42 @@ func (p *Party) guestLoop(ctx context.Context) {
 
 		live := host.Live || feed.State.Live
 		switch {
-		case (force && live && liveTrack) || (auto && live && liveTrack && math.Abs(d) > liveTol && time.Now().After(settleUntil) && !pendingSync):
-			// live: move by the difference in real-world time (forward stops at the live edge)
+		case ((force && math.Abs(d) > liveTol/2) || (auto && math.Abs(d) > liveTol && time.Now().After(settleUntil) && !pendingSync)) &&
+			live && liveTrack && latencyOK:
+			// live: MultiViewer holds the stream at its target latency (a seek would be undone), so move that
+			// target by the difference: ahead of the host = more latency. It slows down or speeds up (or seeks,
+			// for a big step) until it is there.
+			cur, err := mvTargetLatency()
+			if err != nil {
+				latencyOK = false // no debug port: seek instead (below, next tick)
+				status = "Syncing…"
+				break
+			}
+			if origLatency == 0 {
+				origLatency = cur
+			}
+			set, err := mvSetTargetLatency(cur + d)
+			if err != nil {
+				latencyOK = false
+				status = "Syncing…"
+				break
+			}
+			if set == cur { // at MultiViewer's limit: nothing more to move
+				settleUntil = time.Now().Add(15 * time.Second)
+				status = fmt.Sprintf("%.1f s off the host (target latency at its limit)", math.Abs(d))
+				break
+			}
+			// catching up runs at about 5 % faster or slower; a step over 10 s is a seek
+			wait := 3*time.Second + time.Duration(math.Abs(set-cur)*20*float64(time.Second))
+			if math.Abs(set-cur) > 10 || wait > 40*time.Second {
+				wait = 8 * time.Second
+			}
+			settleUntil, pendingSync, measureLead = time.Now().Add(wait), false, false
+			log.Printf("live: %.1f s off the host, target latency %.1f -> %.1f s", d, cur, set)
+			status = fmt.Sprintf("Syncing… (target latency %.1f s)", set)
+		case !latencyOK && ((force && live && liveTrack) || (auto && live && liveTrack && math.Abs(d) > liveTol && time.Now().After(settleUntil) && !pendingSync)):
+			// live without MultiViewer's debug port: move by the difference in real-world time (forward stops
+			// at the live edge; MultiViewer's own latency target may pull it back)
 			rel := -d
 			if !host.Paused {
 				rel += lead

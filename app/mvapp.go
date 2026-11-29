@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -588,4 +589,46 @@ func jsString(s string) string {
 		}
 		return -1
 	}, s)
+}
+
+// MultiViewer keeps a live stream at its target latency (Settings → target latency, config baseTargetLatency):
+// a stream that is ahead or behind is slowed down or sped up until it is back on it. A seek on a live stream
+// is undone that way, so a guest follows a live host by changing that target instead. Changing the config
+// moves every open player to the new target at once.
+const minTargetLatency, maxTargetLatency = 15.0, 120.0
+
+func mvConfigPage() (cdpPage, error) {
+	pages, err := cdpPages()
+	if err != nil {
+		return cdpPage{}, err
+	}
+	return pages[0], nil
+}
+
+// mvTargetLatency: the target latency MultiViewer keeps live streams at, in seconds.
+func mvTargetLatency() (float64, error) {
+	page, err := mvConfigPage()
+	if err != nil {
+		return 0, err
+	}
+	v, err := cdpEval(page, `(async () => (await window.f1mv.config.get()).baseTargetLatency)()`, 3*time.Second)
+	if err != nil {
+		return 0, err
+	}
+	var s float64
+	if err := json.Unmarshal(v, &s); err != nil || s <= 0 {
+		return 0, errors.New("no target latency")
+	}
+	return s, nil
+}
+
+// mvSetTargetLatency sets it (kept within what MultiViewer handles well), rounded to 0.1 s.
+func mvSetTargetLatency(s float64) (float64, error) {
+	s = math.Round(math.Max(minTargetLatency, math.Min(maxTargetLatency, s))*10) / 10
+	page, err := mvConfigPage()
+	if err != nil {
+		return 0, err
+	}
+	_, err = cdpEval(page, fmt.Sprintf(`(async () => { await window.f1mv.config.update({baseTargetLatency: %g}); return true })()`, s), 3*time.Second)
+	return s, err
 }
