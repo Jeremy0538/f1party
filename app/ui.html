@@ -294,6 +294,12 @@
 	.sessions .acts button.who .ic svg { width:14px; height:14px; }
 	.sessions .acts button.who.going .ic { color:var(--ok); } .sessions .acts button.who.maybe .ic { color:var(--warn); }
 	.sessions .acts button.who .n { font-weight:600; min-width:7px; text-align:center; }
+	.gface { width:22px; height:22px; border-radius:50%; overflow:hidden; display:grid; gap:1px; background:var(--panel); flex:none; }
+	.gface.n2 { grid-template-columns:1fr 1fr; }
+	.gface.n3, .gface.n4 { grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; }
+	.gface.n3 .t:first-child { grid-row:1 / 3; }
+	.gface .t { position:relative; display:grid; place-items:center; min-width:0; min-height:0; overflow:hidden; font:600 9px/1 var(--ui); color:#fff; }
+	.gface .t img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
 	.planrow.whowrap { padding:2px 0 4px; }
 	.whobox { flex:1; min-width:0; background:rgba(255,255,255,.025); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
 	.whohead { display:flex; align-items:center; justify-content:space-between; gap:10px; padding-bottom:10px; margin-bottom:10px; border-bottom:1px solid var(--line); font-size:12px; color:var(--dim); }
@@ -302,9 +308,9 @@
 	.whohead .seg button.going.on { background:var(--ok); border-color:var(--ok); color:#06210f; }
 	.whohead .seg button.maybe.on { background:var(--warn); border-color:var(--warn); color:#2a1d00; }
 	.whohead .seg button.no.on { background:#4b5160; border-color:#4b5160; color:#fff; }
-	.whocols { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:10px; }
+	.whocols { display:grid; grid-template-columns:repeat(3, minmax(max-content, 1fr)); gap:10px; }
 	.whocol .h { display:flex; align-items:center; gap:6px; white-space:nowrap; font-size:10.5px; letter-spacing:.05em; text-transform:uppercase; color:var(--dim); margin-bottom:7px; }
-	.whocol .h i { width:7px; height:7px; border-radius:50%; background:#4b5160; }
+	.whocol .h i { width:7px; height:7px; flex:none; border-radius:50%; background:#4b5160; }
 	.whocol.going .h i { background:var(--ok); } .whocol.maybe .h i { background:var(--warn); }
 	.whocol .h b { font:600 10.5px/1 var(--ui); letter-spacing:0; color:var(--text); background:#20242b; border-radius:999px; padding:2px 6px; }
 	.whocol .person { display:flex; align-items:center; gap:7px; font-size:12.5px; padding:2px 0; min-width:0; }
@@ -2335,6 +2341,20 @@ async function calAct(path, body) {
 }
 
 const openWho = new Set(); // planned parties whose "who's coming" row is open (session key : plan)
+// One round picture of who's going: one person whole, two side by side, three as a half and two quarters,
+// four or more as quarters (the first four; the number next to it says how many).
+function groupFace(rs) {
+	const n = rs.length, shown = rs.slice(0, 4);
+	const g = el("span", { className: "gface n" + Math.min(n, 4) });
+	for (const r of shown) {
+		let h = 0; for (const c of r.name || "?") h = (h * 31 + c.charCodeAt(0)) % 360;
+		const t = el("span", { className: "t", style: `background:hsl(${h} 42% 34%)`, textContent: n <= 2 ? (r.name || "?").trim().charAt(0).toUpperCase() : "" });
+		const pic = r.me ? picOf("me") : picOf(r.id);
+		if (pic) t.append(picImg(pic));
+		g.append(t);
+	}
+	return g;
+}
 async function refreshCal() {
 	if (tab !== "cal") return;
 	let d;
@@ -2396,8 +2416,10 @@ async function refreshCal() {
 			const open = openWho.has(whoKey(id));
 			const b = el("button", { className: "who" + (open ? " on" : "") + (mine ? " " + mine : ""), title,
 				onclick: () => { open ? openWho.delete(whoKey(id)) : openWho.add(whoKey(id)); refreshCal(); } });
-			const ic = el("span", { className: "ic" }); ic.innerHTML = svgOf(PERSON);
-			b.append(ic, el("span", { className: "n", textContent: rs.filter((r) => r.a === "going").length }));
+			const going = rs.filter((r) => r.a === "going");
+			if (going.length) b.append(groupFace(going));
+			else { const ic = el("span", { className: "ic" }); ic.innerHTML = svgOf(PERSON); b.append(ic); }
+			b.append(el("span", { className: "n", textContent: going.length }));
 			b.setAttribute("aria-expanded", String(open));
 			b.setAttribute("aria-label", title);
 			return b;
