@@ -6,7 +6,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -151,15 +150,11 @@ func (p *Party) Session() *SessionView {
 	return v
 }
 
-// startLead: "Start −1 min" lands this long before the session starts; introLead: a planned party ("intro")
-// starts this long before, so everyone still sees the F1 intro.
-const (
-	startLead = 60 * time.Second
-	introLead = 5 * time.Minute
-)
+// startLead: "Start −1 min" lands this long before the session starts.
+const startLead = 60 * time.Second
 
 // Jump moves your stream (and, as host, the whole party) to "begin", "start" (a minute before the session
-// starts, then everyone starts together), "intro" (the same, five minutes before) or "live". It returns at once; the jump runs in the background.
+// starts, then everyone starts together) or "live". It returns at once; the jump runs in the background.
 func (p *Party) Jump(to string) error {
 	p.mu.Lock()
 	mode, busy := p.st.Mode, p.jumping
@@ -179,7 +174,7 @@ func (p *Party) Jump(to string) error {
 		return errors.New("open F1 Live in MultiViewer first")
 	}
 	var seek func() error
-	label, lead := "", startLead
+	label := ""
 	switch to {
 	case "begin":
 		label = "Back to the beginning…"
@@ -190,21 +185,18 @@ func (p *Party) Jump(to string) error {
 		}
 		label = "Going live…"
 		seek = func() error { return playerSeekBy(feed.ID, 24*3600) } // clamps at the live edge
-	case "start", "intro":
-		if to == "intro" {
-			lead = introLead
-		}
+	case "start":
 		start, ok1 := sessionStart()
 		track, ok2 := trackNow()
 		local, ok3 := feed.Time()
 		if !ok1 || !ok2 || !ok3 {
 			return errors.New("the start time comes with the live timing, which hasn't loaded yet")
 		}
-		target := local + (start-float64(lead.Milliseconds())-track)/1000
+		target := local + (start-float64(startLead.Milliseconds())-track)/1000
 		if target < 0 {
 			target = 0
 		}
-		label = "To " + minutesText(lead) + " before the start…"
+		label = "To 1 minute before the start…"
 		if feed.State.Live {
 			seek = func() error { return playerSeekBy(feed.ID, target-local) }
 		} else {
@@ -226,27 +218,19 @@ func (p *Party) Jump(to string) error {
 		_ = playerSync(feed.ID) // onboards follow
 		host := mode == "host"
 		switch {
-		case (to == "start" || to == "intro") && host:
+		case to == "start" && host:
 			if err := p.StartTogether(); err != nil {
 				p.SetNote(err.Error())
 				return
 			}
-			p.SetNote(minutesText(lead) + " before the start: lights out together")
-		case to == "start" || to == "intro":
+			p.SetNote("1 minute before the start: lights out together")
+		case to == "start":
 			_ = playerPause(feed.ID, false)
-			p.SetNote(minutesText(lead) + " before the start")
+			p.SetNote("1 minute before the start")
 		case host:
 			_ = p.ResyncAll()
 			p.SetNote(map[string]string{"begin": "Everyone is back at the beginning", "live": "Everyone is live"}[to])
 		}
 	}()
 	return nil
-}
-
-// minutesText: "1 minute", "5 minutes".
-func minutesText(d time.Duration) string {
-	if m := int(d.Minutes()); m != 1 {
-		return strconv.Itoa(m) + " minutes"
-	}
-	return "1 minute"
 }

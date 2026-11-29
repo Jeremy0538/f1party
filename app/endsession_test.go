@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 )
 
 // "End session" as a guest: the party stays, this guest stops watching the host's session until the host
@@ -81,15 +80,5 @@ func TestMakeHost(t *testing.T) {
 	g := &Party{st: Status{Mode: "guest"}}
 	if g.MakeHost("aaaaaaaaaaaa") == nil {
 		t.Fatal("a guest handed the party over")
-	}
-}
-
-// Planned parties start five minutes early, live and replay (the F1 intro).
-func TestPlanLead(t *testing.T) {
-	if planLead(plan{}) != 5*time.Minute || planLead(plan{Replay: true}) != 5*time.Minute {
-		t.Fatal("a planned party should start five minutes early")
-	}
-	if minutesText(introLead) != "5 minutes" || minutesText(startLead) != "1 minute" {
-		t.Fatalf("lead texts: %q %q", minutesText(introLead), minutesText(startLead))
 	}
 }

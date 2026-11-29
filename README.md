@@ -74,8 +74,7 @@ Also in the app:
   the way you chose under *Open with* and goes to a minute before the start, so nobody sees the end while it
   loads), or **Plan** a party: a live session at its start, or a replay at a time you pick. Planning posts an
   announcement to Discord (with the time in everyone's own time zone and the party code), a reminder 15 minutes
-  before, and five minutes before the time the app hosts the party with that code and opens the session (a
-  replay at five minutes before the start), so everyone sees the F1 intro. F1 Party has to be
+  before, and at the time the app hosts the party with that code and opens the session. F1 Party has to be
   running then (the tray is enough).
 - **Notifications** (the bell at the top of the calendar): which sessions (races only, races and qualifyings,
   every session, or single sessions with their own bell) and when (1 day, 3 h, 1 h, 30 min, 15 min, 5 min
