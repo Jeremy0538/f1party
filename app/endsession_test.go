@@ -47,21 +47,16 @@ func TestEndSession(t *testing.T) {
 	}
 }
 
-// A guest's own pause, play or skip becomes a request to the host that rides on the guest's status.
+// A guest's own pause or play becomes a request to the host that rides on the guest's status; a skip doesn't.
 func TestAskHost(t *testing.T) {
-	old := &Party{st: Status{Mode: "guest"}, host: &FeedState{T: "state"}}
-	old.askHost("s", "@1234.5")
-	if old.req != "" {
-		t.Fatalf("seek request %q sent to a host that doesn't understand it", old.req)
+	p := &Party{st: Status{Mode: "guest"}, host: &FeedState{T: "state"}}
+	p.askHost("p")
+	if p.req != "p1" {
+		t.Fatalf("pause request %q", p.req)
 	}
-	p := &Party{st: Status{Mode: "guest"}, host: &FeedState{T: "state", Seek: true}}
-	p.askHost("s", "@1234.5")
-	if p.req != "s1@1234.5" || !p.askSeek {
-		t.Fatalf("seek request %q askSeek=%v", p.req, p.askSeek)
-	}
-	p.askHost("p", "")
-	if p.req != "p2" || p.askSeek {
-		t.Fatalf("pause request %q askSeek=%v", p.req, p.askSeek)
+	p.askHost("r")
+	if p.req != "r2" {
+		t.Fatalf("play request %q", p.req)
 	}
 	p.SetAutoSync(false)
 	if !p.autoOff || p.st.AutoSync {

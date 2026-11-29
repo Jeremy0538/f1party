@@ -10,8 +10,8 @@ import (
 	"log"
 	"math"
 	"math/rand"
+	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -47,8 +47,8 @@ type FeedState struct {
 	// NewHost: the host hands the party over to this member (their id); that guest connects as the host, the
 	// relay then replaces the old host's connection and the old host carries on as a guest.
 	NewHost string `json:"newHost,omitempty"`
-	// Seek: this host understands seek requests ("s…@" and "t…@"). An older host takes every request that
-	// isn't a pause for a play, so guests only ask a host that sends this.
+	// Seek: sent by hosts up to 1.17, which took guests' seek requests ("s…@", "t…@") and moved the party.
+	// Only the host skips now (#30): hosts no longer send it, so older guests don't ask either.
 	Seek bool `json:"seek,omitempty"`
 }
 
@@ -56,6 +56,7 @@ type Member struct {
 	Role   string   `json:"role"`
 	Name   string   `json:"name"`
 	ID     string   `json:"id,omitempty"`     // random id per app, sent as "name#id" (picks a new host)
+	V      bool     `json:"v,omitempty"`      // the relay checked the id (the app proved it with its secret)
 	Req    string   `json:"-"`                // pause request riding on the status ("p3" = pause, "r3" = resume)
 	Offers []string `json:"-"`                // friend requests riding on the status (first characters of ids)
 	Me     bool     `json:"me,omitempty"`     // this app
@@ -63,6 +64,8 @@ type Member struct {
 	Sent   bool     `json:"sent,omitempty"`   // we asked them, no answer yet
 	Asked  bool     `json:"asked,omitempty"`  // they asked us
 	Drift  *float64 `json:"drift,omitempty"`
+	At     float64  `json:"at,omitempty"`    // relay time (ms) of their last report
+	Stale  bool     `json:"stale,omitempty"` // no report for a while: their drift is unknown (#25)
 	Status string   `json:"status,omitempty"`
 }
 
@@ -113,7 +116,6 @@ type Party struct {
 	handover   string    // host: member id the party is being handed to
 	handoverAt time.Time // when (asked for 15 s, then given up)
 	autoOff    bool      // guest: auto-sync off: only "Sync to host" moves this guest to the host
-	askSeek    bool      // guest: asked the host to seek where we went; don't pull us back meanwhile
 	skip       string    // guest: content id this guest stopped watching ("End session"); the party goes on
 	setupBusy  bool      // the Open button is starting MultiViewer and opening a setup: the guest loop waits
 	setupDone  string    // content id the Open button opened a setup for: the guest loop doesn't open it again
@@ -131,6 +133,7 @@ type Party struct {
 	seenReq       map[string]string // host: last request seen per member
 	hostSince     time.Time         // when this app started hosting this party
 	hostOffAt     time.Time         // guest: since when the host has been offline
+	switches      switchLimit       // guest: how often the host changed the session lately (spam guard)
 	update        *Update           // a newer release, when there is one
 	jumping       string            // a jump to a moment of the session in progress ("" = none)
 	offers        map[string]bool   // friend requests we sent (member ids)
@@ -178,7 +181,6 @@ func (p *Party) Pause(paused, everyone bool) error {
 				p.req = fmt.Sprintf("p%d", p.reqN)
 			}
 			p.askHoldTo = time.Now().Add(4 * time.Second)
-			p.askSeek = false
 		} else {
 			p.hold = paused
 			if !paused {
@@ -224,19 +226,15 @@ func (p *Party) SetAutoSync(on bool) {
 	p.mu.Unlock()
 }
 
-// askHost (guest): ask the host to do what this guest just did in MultiViewer: "p" pause, "r" play,
-// "s@<seconds>" go to that moment of a replay, "t@<ms>" go to that real-world moment of a live stream. The
-// request rides on the guest's status; the host does it and everyone follows the host.
-func (p *Party) askHost(kind, arg string) {
+// askHost (guest): ask the host to do what this guest just did in MultiViewer: "p" pause, "r" play. The
+// request rides on the guest's status; the host does it and everyone follows the host. A guest's skip is not
+// asked for: only the host moves the party in time (#30).
+func (p *Party) askHost(kind string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if (kind == "s" || kind == "t") && (p.host == nil || !p.host.Seek) {
-		return // an older host would play instead of seek: the guest's own skip just gets synced back
-	}
 	p.hold = false
 	p.reqN++
-	p.req = fmt.Sprintf("%s%d%s", kind, p.reqN, arg)
-	p.askSeek = kind == "s" || kind == "t"
+	p.req = fmt.Sprintf("%s%d", kind, p.reqN)
 	p.askHoldTo = time.Now().Add(5 * time.Second)
 }
 
@@ -316,6 +314,14 @@ func (p *Party) Snapshot() Status {
 	}
 	s := p.st
 	s.Members = append([]Member(nil), p.st.Members...)
+	if len(p.samples) > 0 {
+		now := nowMs() + p.offset
+		for i, m := range s.Members {
+			if m.Role == "guest" && m.At > 0 && now-m.At > 6000 { // guests report every 2 s
+				s.Members[i].Stale, s.Members[i].Drift = true, nil
+			}
+		}
+	}
 	p.markFriends(&s)
 	if p.update != nil {
 		u := *p.update
@@ -333,7 +339,7 @@ func (p *Party) Start(mode, code, name string) {
 	p.cancel = cancel
 	p.st = Status{Mode: mode, Code: code, Name: name, Status: "Connecting…", Version: version, AutoSync: !p.autoOff}
 	p.samples, p.host = nil, nil
-	p.ended, p.skip, p.askSeek, p.handover = false, "", false, ""
+	p.ended, p.skip, p.handover = false, "", ""
 	p.hostOffAt, p.countdownAt = time.Time{}, 0
 	p.hold, p.askHoldTo, p.req, p.seenReq = false, time.Time{}, "", map[string]string{}
 	p.hostSince = time.Time{}
@@ -368,8 +374,12 @@ func (p *Party) connLoop(ctx context.Context, mode, code, name string) {
 	backoff := time.Second
 	for ctx.Err() == nil {
 		u := relayURL + "?" + url.Values{"room": {code}, "role": {mode}, "name": {name + "#" + p.id}}.Encode()
+		// id + secret: the relay checks who we are (no one else can show up as us or take over our party)
+		h := http.Header{}
+		h.Set("X-F1P-Id", p.id)
+		h.Set("X-F1P-Secret", presenceSecret())
 		dctx, dcancel := context.WithTimeout(ctx, 10*time.Second)
-		c, _, err := websocket.Dial(dctx, u, nil)
+		c, _, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPHeader: h})
 		dcancel()
 		if err != nil {
 			p.set(func(s *Status) { s.Connected = false; s.Status = "Can't reach the party server, retrying…" })
@@ -393,7 +403,8 @@ func (p *Party) connLoop(ctx context.Context, mode, code, name string) {
 		p.conn = c
 		p.st.Connected = true
 		p.mu.Unlock()
-		replaced := p.readLoop(ctx, c)
+		closed := p.readLoop(ctx, c)
+		replaced := closed == 4001
 		p.mu.Lock()
 		if p.conn == c { // only our own connection: a newer party may have its own by now
 			p.conn = nil
@@ -401,6 +412,23 @@ func (p *Party) connLoop(ctx context.Context, mode, code, name string) {
 		}
 		p.mu.Unlock()
 		c.CloseNow()
+		if closed == 4003 && mode == "host" {
+			// someone else hosts this party: follow them instead of knocking on the door again
+			s := p.Snapshot()
+			go func() {
+				p.Start("guest", s.Code, s.Name)
+				p.SetNote("Someone else is hosting this party, so you joined as a guest")
+			}()
+			return
+		}
+		if closed == 4004 { // too many wrong party codes from this network: wait before trying again
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(2 * time.Minute):
+			}
+			continue
+		}
 		if replaced {
 			// another member took over hosting (the host had left, or came back): don't reconnect as host
 			// (that would push them out again), carry on as a guest
@@ -426,9 +454,9 @@ func (p *Party) send(v any) {
 	_ = wsjson.Write(ctx, c, v)
 }
 
-// readLoop handles relay messages until the connection ends. It returns true when this host connection
-// was replaced by another host (close code 4001).
-func (p *Party) readLoop(ctx context.Context, c *websocket.Conn) bool {
+// readLoop handles relay messages until the connection ends. It returns the relay's close code: 4001 this host
+// connection was replaced by another host, 4003 someone else hosts the party, 4004 too many wrong codes.
+func (p *Party) readLoop(ctx context.Context, c *websocket.Conn) int {
 	pctx, pcancel := context.WithCancel(ctx)
 	defer pcancel()
 	go func() { // clock pings: fast at first, then every 5 s
@@ -448,7 +476,7 @@ func (p *Party) readLoop(ctx context.Context, c *websocket.Conn) bool {
 	for {
 		_, data, err := c.Read(ctx)
 		if err != nil {
-			return websocket.CloseStatus(err) == 4001
+			return int(websocket.CloseStatus(err))
 		}
 		var head struct {
 			T string `json:"t"`
@@ -464,9 +492,11 @@ func (p *Party) readLoop(ctx context.Context, c *websocket.Conn) bool {
 			}
 		case "state":
 			var fs FeedState
-			if json.Unmarshal(data, &fs) == nil {
+			if json.Unmarshal(data, &fs) == nil && cleanHostState(&fs) {
 				p.mu.Lock()
-				p.host, p.hostWhen = &fs, time.Now()
+				if p.host == nil || p.host.ContentID == fs.ContentID || p.switches.allow(time.Now()) {
+					p.host, p.hostWhen = &fs, time.Now()
+				}
 				p.mu.Unlock()
 			}
 		case "host":
@@ -662,7 +692,6 @@ func (p *Party) hostLoop(ctx context.Context) {
 		if o := p.offerWire(20); o != "" {
 			fs.Friends = strings.Split(o, ",")
 		}
-		fs.Seek = true
 		if !clockOK {
 			continue
 		}
@@ -720,6 +749,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 		prevFeed       string    // the player those were read from (another one: nothing to compare)
 		mirroredAt     time.Time // we last paused/played to match the host
 		onboardsAt     time.Time // last check of the onboards against the main stream
+		skipNoteUntil  time.Time // this guest skipped: say only the host can, until then
 	)
 	// askPlugin hands the opening of the host's session to the Stream Deck plugin (at most every 10 s).
 	askPlugin := func(host *FeedState) {
@@ -962,7 +992,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 
 		// Paused just for you, or waiting for the host to take up your pause/play: leave your stream alone.
 		p.mu.Lock()
-		hold, asking, askSeek, auto := p.hold, time.Now().Before(p.askHoldTo), p.askSeek, !p.autoOff
+		hold, asking, auto := p.hold, time.Now().Before(p.askHoldTo), !p.autoOff
 		p.mu.Unlock()
 		if hold {
 			status = "Paused just for you; the party plays on"
@@ -974,23 +1004,10 @@ func (p *Party) guestLoop(ctx context.Context) {
 			report()
 			continue
 		}
-		if asking && askSeek {
-			// we went somewhere else in the stream: the host goes there too; until then stay where we are
-			h := host.Time
-			if !host.Paused {
-				h += (now - host.At) / 1000
-			}
-			if host.Live || math.Abs(local-h) > 2 {
-				status = "Taking the party along…"
-				prevLocal, prevAt, prevPaused, prevHostPaused, prevFeed = local, time.Now(), feed.State.Paused, host.Paused, feed.ID
-				report()
-				continue
-			}
-		}
-
-		// Did this guest pause, play or skip in MultiViewer itself (not us following the host)? Then the whole
-		// party does it: we ask the host, everyone follows the host. With auto-sync off it stays your own: your
-		// stream runs on its own, so your pause or skip is only yours (Sync to host brings you back).
+		// Did this guest pause or play in MultiViewer itself (not us following the host)? Then the whole party
+		// does it: we ask the host, everyone follows the host. A skip only the host may do: ours is taken back
+		// to the host's moment at once (#30). With auto-sync off it stays your own: your stream runs on its own,
+		// so your pause or skip is only yours (Sync to host brings you back).
 		acted := false
 		if auto && prevFeed == feed.ID && !prevAt.IsZero() && time.Since(prevAt) < 1500*time.Millisecond && time.Now().After(settleUntil) &&
 			time.Since(mirroredAt) > 1500*time.Millisecond && host.CountdownAt == 0 && resumeAt.IsZero() {
@@ -1001,19 +1018,13 @@ func (p *Party) guestLoop(ctx context.Context) {
 			switch {
 			case feed.State.Paused != prevPaused && host.Paused == prevHostPaused && feed.State.Paused != host.Paused:
 				if feed.State.Paused {
-					p.askHost("p", "")
+					p.askHost("p")
 				} else {
-					p.askHost("r", "")
+					p.askHost("r")
 				}
 				acted = true
-			case math.Abs(local-expected) > 3 && !feed.State.Live:
-				p.askHost("s", "@"+strconv.FormatFloat(local, 'f', 1, 64))
-				acted = true
-			case math.Abs(local-expected) > 3 && feed.State.Live:
-				if own, ok := trackNow(); ok {
-					p.askHost("t", "@"+strconv.FormatFloat(own, 'f', 0, 64))
-					acted = true
-				}
+			case math.Abs(local-expected) > 3:
+				force, skipNoteUntil = true, time.Now().Add(4*time.Second)
 			}
 		}
 		prevLocal, prevAt, prevPaused, prevHostPaused, prevFeed = local, time.Now(), feed.State.Paused, host.Paused, feed.ID
@@ -1082,7 +1093,9 @@ func (p *Party) guestLoop(ctx context.Context) {
 				d, liveTrack = (own-hostTrack)/1000, true
 			}
 		}
-		drift = &d
+		if !host.Live || liveTrack {
+			drift = &d // live without timing: positions differ per computer, so no number rather than a wrong one
+		}
 
 		// mirror pause / play (not while a live hold is pausing us on purpose)
 		// (auto-sync off: only "Sync to host" does it)
@@ -1184,6 +1197,9 @@ func (p *Party) guestLoop(ctx context.Context) {
 				}
 			}
 		}
+		if time.Now().Before(skipNoteUntil) {
+			status = "Only the host can skip"
+		}
 		report()
 	}
 }
@@ -1229,22 +1245,8 @@ func (p *Party) hostRequests(ps []Player, contentID string) {
 	}
 	p.mu.Unlock()
 	for _, r := range act {
-		if kind, at, ok := strings.Cut(r, "@"); ok { // a guest went to another moment: the party goes there
-			v, err := strconv.ParseFloat(at, 64)
-			feed := mainFeed(ps, contentID)
-			if err != nil || feed == nil || kind == "" || math.IsNaN(v) || math.IsInf(v, 0) {
-				continue // a malformed request (it comes from another member's status) does nothing
-			}
-			switch kind[0] {
-			case 's':
-				_ = playerSeek(feed.ID, math.Max(0, v))
-			case 't':
-				if own, ok := trackNow(); ok {
-					_ = playerSeekBy(feed.ID, (v-own)/1000)
-				}
-			}
-			go func(id string) { time.Sleep(seekSettle); _ = playerSync(id) }(feed.ID) // the host's onboards follow
-			continue
+		if !strings.HasPrefix(r, "p") && !strings.HasPrefix(r, "r") {
+			continue // a guest's seek request (apps up to 1.17) or junk: only the host moves the party in time (#30)
 		}
 		pauseAll(ps, contentID, strings.HasPrefix(r, "p"))
 		if !strings.HasPrefix(r, "p") {
@@ -1365,4 +1367,76 @@ func (p *Party) HostSession() (contentID, sessionType string) {
 		return "", ""
 	}
 	return p.host.ContentID, p.host.SessionType
+}
+
+// cleanHostState checks what a host sent before a guest acts on it: anyone who hosts can send anything, so
+// only sane values get through (a content id is a short plain id, times are real numbers in range). Text is cut
+// to size. Returns false for a state that can't be right; the guest then keeps the last good one.
+func cleanHostState(fs *FeedState) bool {
+	finite := func(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 }
+	if !finite(fs.Time) || fs.Time > 7*24*3600 || !finite(fs.At) || !finite(fs.Track) || !finite(fs.CountdownAt) {
+		return false
+	}
+	if fs.ContentID != "" && !plainID(fs.ContentID, 40) {
+		return false
+	}
+	if fs.NewHost != "" && !plainID(fs.NewHost, 16) {
+		fs.NewHost = ""
+	}
+	clip := func(s string, n int) string {
+		s = strings.Map(func(r rune) rune {
+			if r < 32 || r == 127 {
+				return -1
+			}
+			return r
+		}, s)
+		if r := []rune(s); len(r) > n {
+			s = string(r[:n])
+		}
+		return s
+	}
+	fs.Title, fs.SessionType = clip(fs.Title, 200), clip(fs.SessionType, 40)
+	if len(fs.Friends) > 50 {
+		fs.Friends = fs.Friends[:50]
+	}
+	ok := fs.Friends[:0]
+	for _, f := range fs.Friends {
+		if plainID(f, 16) {
+			ok = append(ok, f)
+		}
+	}
+	fs.Friends = ok
+	return true
+}
+
+// plainID: letters, digits, - and _ only, at most n long.
+func plainID(s string, n int) bool {
+	if s == "" || len(s) > n {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// switchLimit: a host may change the session a few times a minute (browsing the calendar); more than that is
+// ignored, so nobody can make everyone's MultiViewer open and close streams non-stop.
+type switchLimit struct{ at []time.Time }
+
+func (l *switchLimit) allow(now time.Time) bool {
+	recent := l.at[:0]
+	for _, t := range l.at {
+		if now.Sub(t) < time.Minute {
+			recent = append(recent, t)
+		}
+	}
+	l.at = recent
+	if len(l.at) >= 6 {
+		return false
+	}
+	l.at = append(l.at, now)
+	return true
 }

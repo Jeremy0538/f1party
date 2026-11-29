@@ -28,7 +28,7 @@ func followMainStream() {
 	)
 	for {
 		time.Sleep(followTick)
-		ps, err := players()
+		ps, err := recentPlayers(300 * time.Millisecond)
 		if err != nil {
 			prevID = ""
 			time.Sleep(3 * time.Second)

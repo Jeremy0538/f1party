@@ -529,7 +529,7 @@
 	.mlist .nm .st { display:flex; align-items:center; font-size:11.5px; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 	.mlist .nm .st .dot { width:6px; height:6px; margin-right:6px; flex:none; }
 	.mlist .you { font-size:12px; line-height:20px; color:var(--dim); flex:none; margin-left:-3px; }
-	.mlist .drift { font-size:12px; font-variant-numeric:tabular-nums; color:var(--dim); min-width:44px; text-align:right; }
+	.mlist .drift { font-size:12px; font-variant-numeric:tabular-nums; color:var(--dim); min-width:44px; text-align:right; white-space:nowrap; }
 	.mlist .drift.ok { color:var(--ok); } .mlist .drift.warn { color:var(--warn); } .mlist .drift.bad { color:var(--bad); }
 	.toast { position:fixed; left:50%; bottom:24px; transform:translate(-50%, 12px); opacity:0; pointer-events:none; z-index:1000;
 		display:flex; align-items:center; gap:10px; max-width:min(440px, calc(100vw - 32px)); padding:11px 16px 11px 12px; border-radius:10px;
@@ -830,6 +830,8 @@ async function post(path, body) {
 }
 const fmtTime = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60;
 	return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
+// a member's gap in words: "0.4 s behind", "1.2 s ahead"
+const fmtGap = (d) => d == null ? "" : Math.abs(d) < 0.05 ? "0.0 s" : Math.abs(d).toFixed(1) + " s " + (d > 0 ? "ahead" : "behind");
 const fmtDrift = (d) => d == null ? "" : (Math.abs(d) < 0.05 ? "0.0 s" : (d > 0 ? "+" : "−") + Math.abs(d).toFixed(1) + " s");
 const flash = (btn, text, ok = true, ms = 1600) => {
 	const label = btn.querySelector("span") || btn, old = label.dataset.text || label.textContent;
@@ -916,15 +918,34 @@ function updatesTab(group, hint) {
 		catch (e) { res.textContent = e.message; install.disabled = false; }
 	}, "primary hidden");
 	const ago = (t) => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 1 ? "just now" : m === 1 ? "a minute ago" : m < 60 ? m + " minutes ago" : "over an hour ago"; };
+	// Get test builds: the newest build from dev (X.Y.1, X.Y.2…), to try a change before it's released
+	const testIn = el("input", { type: "checkbox" });
+	const testRow = el("div", { className: "setrow" }, el("label", { title: "Off: back to the newest normal release" }, testIn, el("span", { textContent: "Get test builds" })));
+	const testBtn = btn("Install the newest test build", "Installs the newest test build, also when you already have it", async () => {
+		testBtn.disabled = true; testBtn.textContent = "Installing…";
+		try { await post("/api/update/testbuild"); res.textContent = "Downloading the test build: F1 Party restarts by itself (you stay in your party)."; }
+		catch (e) { res.textContent = e.message; testBtn.disabled = false; testBtn.textContent = "Install the newest test build"; }
+	}, "hidden");
+	testIn.addEventListener("change", async () => {
+		testIn.disabled = true; res.textContent = "Checking…";
+		try {
+			const r = await fetch("/api/update/testbuilds", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ On: testIn.checked }) });
+			if (!r.ok) throw new Error((await r.text()).trim() || "Couldn't check");
+			show(await r.json(), true);
+		} catch (e) { res.textContent = e.message; }
+		testIn.disabled = false;
+	});
 	const show = (r, fresh) => {
-		cur.textContent = r.version || cur.textContent;
+		cur.textContent = (r.version || cur.textContent.replace(/ \(test build\)$/, "")) + (r.test ? " (test build)" : "");
+		testIn.checked = !!r.testBuilds;
+		testBtn.classList.toggle("hidden", !r.testBuilds);
 		const u = r.update;
 		install.classList.toggle("hidden", !u);
 		if (u) {
 			install.dataset.url = u.url || ""; install.dataset.auto = u.auto && !u.error ? "1" : "";
 			install.disabled = !!u.busy;
 			install.textContent = u.busy || (u.auto && !u.error ? "Install " + u.version + " now" : "Download " + u.version);
-			res.textContent = u.error ? u.error : "F1 Party " + u.version + " is out.";
+			res.textContent = u.error ? u.error : u.test ? "Test build " + u.version + " is ready." : r.test && !r.testBuilds ? "Back to the normal release: " + u.version + "." : "F1 Party " + u.version + " is out.";
 		} else if (r.error) res.textContent = r.error;
 		else if (r.latest) res.textContent = "You have the newest version" + (fresh ? "." : " (checked " + ago(r.checked) + ").");
 		else res.textContent = r.checked ? "" : "Not checked yet.";
@@ -944,7 +965,11 @@ function updatesTab(group, hint) {
 			el("div", { className: "setrow" }, el("span", { className: "setlbl", textContent: "Your version" }), cur),
 			hint("F1 Party looks for updates when it starts and when you open it again from the tray. A new version shows a notification and the red Update button at the top; it installs only when you click it."),
 			el("div", { className: "row", style: "gap:8px; margin-top:4px" }, checkBtn, install),
-			res));
+			res),
+		group("Test builds",
+			hint("For trying out changes before everyone gets them. Test builds can have bugs. Switch it off to go back to the normal release."),
+			testRow,
+			el("div", { className: "row", style: "gap:8px; margin-top:4px" }, testBtn)));
 }
 $("sync").onclick = async () => { $("syncerr").textContent = ""; try { await post("/api/sync"); } catch (e) { $("syncerr").textContent = e.message; } };
 // Downloads menu: opens above the link, closes on a pick, a click elsewhere or Escape
@@ -1488,7 +1513,7 @@ async function refresh() {
 	partyUpdate = !!up; updateDots();
 	if (up) {
 		updateURL = up.url; updateAuto = !!up.auto && !up.error;
-		$("update").textContent = up.busy || up.error || "Update to " + up.version;
+		$("update").textContent = up.busy || up.error || (up.test ? "Test build " : "Update to ") + up.version;
 		$("update").title = up.error ? "Click to open the release page" : updateAuto ? "Installs the new version and restarts (you stay in your party)" : "Opens the release page";
 	}
 	const cd = s.countdown || 0;
@@ -1565,9 +1590,14 @@ function toast(title, sub, ok = true) {
 	clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 4500);
 }
 const CROWN = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 18h18v2H3zM3 7l5 4 4-6 4 6 5-4-2 9H5z"/></svg>';
+// Built again only when something it shows changed: not every half second, so a button under the mouse stays (#29).
+let membersKey = "";
 function renderMembers(s) {
-	const ul = $("members"); ul.innerHTML = "";
 	const ms = (s.members || []).slice().sort((a, b) => (b.role === "host") - (a.role === "host") || (b.me === true) - (a.me === true));
+	const key = JSON.stringify([s.mode, !!s.feed, myPicV, ms.map((m) => [m.id, m.name, m.role, m.me, m.status, m.v, m.friend, m.asked, m.sent, m.stale, fmtGap(m.drift)])]);
+	if (key === membersKey) return;
+	membersKey = key;
+	const ul = $("members"); ul.innerHTML = "";
 	$("mcount").textContent = ms.length;
 	for (const m of ms) {
 		const host = m.role === "host";
@@ -1579,9 +1609,11 @@ function renderMembers(s) {
 		const dotCls = host || synced ? "ok" : /can't|error|offline/i.test(what) ? "bad" : "warn";
 		const st = el("span", { className: "st" }, el("span", { className: "dot " + dotCls }), el("span", { textContent: what }));
 		const li = el("li", {}, avatar(m.name, null, true, m.me ? picOf("me") : picOf(m.id)), el("span", { className: "nm" }, top, st));
-		if (!host && synced && m.drift != null) {
-			const d = Math.abs(m.drift);
-			li.append(el("span", { className: "drift " + (d <= 0.3 ? "ok" : d <= 2 ? "warn" : "bad"), textContent: fmtDrift(m.drift), title: "How far behind (−) or ahead (+) of the host" }));
+		// every guest's gap to the host (the host is the reference), also while syncing (#25); the live tolerance is wider
+		if (!host && m.stale) li.append(el("span", { className: "drift", textContent: "?", title: "No update from " + m.name + " for a few seconds" }));
+		else if (!host && m.drift != null) {
+			const d = Math.abs(m.drift), tol = s.feed && s.feed.live ? 0.5 : 0.3;
+			li.append(el("span", { className: "drift " + (d <= tol ? "ok" : d <= 2 ? "warn" : "bad"), textContent: fmtGap(m.drift), title: "How far " + m.name + " is ahead of or behind the host" }));
 		}
 		const acts = el("span", { className: "acts" });
 		if (s.mode === "host" && !host && !m.me && m.id) acts.append(iconBtn("crown", "Make " + m.name + " the host", async () => {
@@ -1589,7 +1621,7 @@ function renderMembers(s) {
 			try { await post("/api/makehost", { id: m.id }); } catch (e) { $("syncerr").textContent = e.message; }
 			refresh();
 		}));
-		if (!m.me && m.id) acts.append(friendControl(m));
+		if (!m.me && m.id) { const fc = friendControl(m); if (fc) acts.append(fc); }
 		li.append(acts);
 		ul.append(li);
 	}
@@ -1714,7 +1746,7 @@ async function openSettings(opts = {}) {
 				hint("In someone else's party, the host's stream is the one everyone watches."),
 				check("autoSync", c.autoSync !== false, "Auto-sync with the host", "On by default"),
 				el("ul", { className: "sethint synclist" },
-					el("li", { innerHTML: "<b>On:</b> your stream stays at the same moment as the host's. When the host pauses, plays or skips, you do too, and your onboards stay with the main stream. When you pause or skip in MultiViewer, the whole party does." }),
+					el("li", { innerHTML: "<b>On:</b> your stream stays at the same moment as the host's. When the host pauses, plays or skips, you do too, and your onboards stay with the main stream. When you pause in MultiViewer, the whole party does. Only the host can skip: if you skip, you go back to the host's moment." }),
 					el("li", { innerHTML: "<b>Off:</b> your stream runs on its own. When you pause or skip, only you do: the rest of the party carries on. Click <i>Sync</i> at the top of the party to jump back to the host." })),
 				hint("When you host, this setting does nothing: everyone follows you.")))],
 		sessions: ["Sessions", null],
@@ -2102,6 +2134,7 @@ $("jbegin").onclick = jump("begin"); $("jstart").onclick = jump("start"); $("jli
 
 // Friend control next to a member: a friend (filled icon), their request (Accept), ours (Request sent), or add.
 function friendControl(m) {
+	if (!m.v) return null; // the relay couldn't check who this is (an older F1 Party): no friend actions
 	if (m.friend) {
 		const s = document.createElement("span"); s.className = "fricon"; s.title = "Friend";
 		s.setAttribute("aria-label", m.name + " is your friend");
@@ -2370,11 +2403,13 @@ function bell(x) {
 }
 $("notifymode").onchange = async () => { await post("/api/calendar/notify", { mode: $("notifymode").value }); refreshCal(); };
 
-refresh(); refreshMV(); refreshDiscord(); refreshSession();
+refreshMV(); refreshDiscord(); refreshSession();
 setInterval(refreshCal, 30000);
-setInterval(refreshSession, 2000);
-setInterval(refresh, 500);
-setInterval(refreshMV, 3000);
+// While the window is hidden (in the tray) it asks less often; the party itself runs in F1 Party, not here (#29).
+setInterval(() => { if (!document.hidden) refreshSession(); }, 2000);
+(function statusLoop() { refresh().catch(() => {}).finally(() => setTimeout(statusLoop, document.hidden ? 2000 : 500)); })();
+setInterval(() => { if (!document.hidden) refreshMV(); }, 3000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { refreshSession(); refreshMV(); } });
 </script>
 </body>
 </html>

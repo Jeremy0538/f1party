@@ -43,6 +43,8 @@ type Update struct {
 	exe     string // download URL of the new exe
 	sums    string // download URL of checksums.txt
 	setup   string // download URL of the Windows installer (for an install the app can't write to itself)
+	Test    bool   `json:"test,omitempty"` // a test build (X.Y.N from dev)
+	forced  bool   // Install the newest test build: also when it's the running version
 }
 
 // updateSetup: the Windows installer in a release. It's used when F1 Party sits where it can't replace
@@ -59,6 +61,8 @@ type UpdateCheck struct {
 	Update  *Update `json:"update,omitempty"` // a newer one is there
 	Checked int64   `json:"checked,omitempty"`
 	Error   string  `json:"error,omitempty"`
+	Test    bool    `json:"test,omitempty"`       // this app is a test build
+	Tests   bool    `json:"testBuilds,omitempty"` // Get test builds is on
 }
 
 // lastCheck: when updates were last looked up, and what came out (for Settings → Updates).
@@ -82,7 +86,7 @@ func (p *Party) watchUpdates() {
 // CheckUpdateNow: look up the newest release right away and say what came out.
 func (p *Party) CheckUpdateNow() UpdateCheck {
 	latest, err := p.checkUpdate()
-	out := UpdateCheck{Version: version, Latest: latest, Checked: time.Now().Unix()}
+	out := UpdateCheck{Version: version, Latest: latest, Checked: time.Now().Unix(), Test: isTestBuild(version), Tests: testBuildsOn()}
 	if err != nil {
 		out.Error = err.Error()
 	}
@@ -98,7 +102,7 @@ func (p *Party) CheckUpdateNow() UpdateCheck {
 // LastUpdateCheck: what the last check found, without checking again.
 func (p *Party) LastUpdateCheck() UpdateCheck {
 	lastCheck.Lock()
-	out := UpdateCheck{Version: version, Latest: lastCheck.latest, Error: lastCheck.err}
+	out := UpdateCheck{Version: version, Latest: lastCheck.latest, Error: lastCheck.err, Test: isTestBuild(version), Tests: testBuildsOn()}
 	if !lastCheck.at.IsZero() {
 		out.Checked = lastCheck.at.Unix()
 	}
@@ -110,6 +114,105 @@ func (p *Party) LastUpdateCheck() UpdateCheck {
 	}
 	p.mu.Unlock()
 	return out
+}
+
+// releasesList: every release, test builds (pre-releases) included, newest first.
+const releasesList = "https://api.github.com/repos/Jeremy0538/f1party/releases?per_page=30"
+
+// isTestBuild: X.Y.N with N > 0 is a test build made from dev; X.Y.0 is a stable release.
+func isTestBuild(v string) bool {
+	parts := strings.Split(v, ".")
+	return len(parts) == 3 && parts[2] != "0" && parts[2] != ""
+}
+
+// testBuildsOn: Settings → Updates → Get test builds.
+func testBuildsOn() bool { return loadConfig().TestBuilds }
+
+type ghRelease struct {
+	Tag        string `json:"tag_name"`
+	Draft      bool   `json:"draft"`
+	Prerelease bool   `json:"prerelease"`
+	Assets     []struct {
+		Name string `json:"name"`
+		URL  string `json:"browser_download_url"`
+	} `json:"assets"`
+}
+
+// newestRelease: the newest stable release, or with test builds on the newest release of any kind.
+func newestRelease(test bool) (*Update, error) {
+	c := &http.Client{Timeout: 10 * time.Second}
+	url := releasesAPI
+	if test {
+		url = releasesList
+	}
+	req, _ := http.NewRequest("GET", url, nil)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "F1Party/"+version)
+	res, err := c.Do(req)
+	if err != nil {
+		return nil, errors.New("couldn't reach GitHub: check your internet connection")
+	}
+	defer res.Body.Close()
+	if res.StatusCode == 403 || res.StatusCode == 429 {
+		return nil, errors.New("GitHub asks to wait a bit before checking again: try again in a few minutes")
+	}
+	var list []ghRelease
+	if test {
+		err = json.NewDecoder(res.Body).Decode(&list)
+	} else {
+		var r ghRelease
+		if err = json.NewDecoder(res.Body).Decode(&r); err == nil {
+			list = []ghRelease{r}
+		}
+	}
+	if res.StatusCode != 200 || err != nil {
+		return nil, fmt.Errorf("GitHub didn't answer as expected (%d): try again later", res.StatusCode)
+	}
+	var best *ghRelease
+	for i := range list {
+		r := &list[i]
+		if r.Draft || (r.Prerelease && !test) {
+			continue
+		}
+		if best == nil || compareVersions(strings.TrimPrefix(r.Tag, "v"), strings.TrimPrefix(best.Tag, "v")) > 0 {
+			best = r
+		}
+	}
+	if best == nil {
+		return nil, nil
+	}
+	v := strings.TrimPrefix(best.Tag, "v")
+	u := &Update{Version: v, URL: ReleasesPage, Test: best.Prerelease || isTestBuild(v)}
+	if u.Test {
+		u.URL = "https://github.com/Jeremy0538/f1party/releases/tag/" + best.Tag
+	}
+	for _, a := range best.Assets {
+		if !strings.HasPrefix(a.URL, "https://github.com/") {
+			continue
+		}
+		switch a.Name {
+		case updateExe:
+			u.exe = a.URL
+		case updateChecksums:
+			u.sums = a.URL
+		case updateSetup:
+			u.setup = a.URL
+		}
+	}
+	u.Auto = updateExe != "" && u.exe != "" && u.sums != "" &&
+		(selfWritable() || (runtime.GOOS == "windows" && u.setup != ""))
+	return u, nil
+}
+
+// wantUpdate: whether found should be offered over the running version. With test builds off, a test build
+// goes back to the newest stable release, also when that has a lower number.
+func wantUpdate(found, running string, test bool) bool {
+	if c := compareVersions(found, running); c > 0 {
+		return true
+	} else if c == 0 {
+		return false
+	}
+	return !test && isTestBuild(running)
 }
 
 // checkUpdate looks up the newest release on GitHub. A newer one becomes p.update: the Update button and one
@@ -127,68 +230,60 @@ func (p *Party) checkUpdate() (latest string, err error) {
 		}
 		lastCheck.Unlock()
 	}()
-	{
-		c := &http.Client{Timeout: 10 * time.Second}
-		req, _ := http.NewRequest("GET", releasesAPI, nil)
-		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("User-Agent", "F1Party/"+version)
-		res, err := c.Do(req)
-		if err != nil {
-			return "", errors.New("couldn't reach GitHub: check your internet connection")
-		}
-		defer res.Body.Close()
-		var r struct {
-			Tag        string `json:"tag_name"`
-			Prerelease bool   `json:"prerelease"`
-			Assets     []struct {
-				Name string `json:"name"`
-				URL  string `json:"browser_download_url"`
-			} `json:"assets"`
-		}
-		if res.StatusCode == 403 || res.StatusCode == 429 {
-			return "", errors.New("GitHub asks to wait a bit before checking again: try again in a few minutes")
-		}
-		if res.StatusCode != 200 || json.NewDecoder(res.Body).Decode(&r) != nil {
-			return "", fmt.Errorf("GitHub didn't answer as expected (%d): try again later", res.StatusCode)
-		}
-		if r.Prerelease {
-			return "", nil
-		}
-		latest := strings.TrimPrefix(r.Tag, "v")
-		if compareVersions(latest, version) <= 0 {
-			return latest, nil
-		}
-		u := &Update{Version: latest, URL: ReleasesPage}
-		for _, a := range r.Assets {
-			if !strings.HasPrefix(a.URL, "https://github.com/") {
-				continue
-			}
-			switch a.Name {
-			case updateExe:
-				u.exe = a.URL
-			case updateChecksums:
-				u.sums = a.URL
-			case updateSetup:
-				u.setup = a.URL
-			}
-		}
-		u.Auto = updateExe != "" && u.exe != "" && u.sums != "" &&
-			(selfWritable() || (runtime.GOOS == "windows" && u.setup != ""))
+	test := testBuildsOn()
+	u, err := newestRelease(test)
+	if err != nil || u == nil {
+		return "", err
+	}
+	latest = u.Version
+	if !wantUpdate(u.Version, version, test) {
 		p.mu.Lock()
-		// a new version, or the same one whose files are there now (the release is published before its
-		// files are all uploaded)
-		fresh := p.update == nil || p.update.Version != u.Version
-		if fresh || (u.Auto && !p.update.Auto && p.update.Busy == "") {
-			p.update = u
+		if p.update != nil && p.update.Busy == "" && !p.update.forced {
+			p.update = nil // e.g. test builds were switched off again
 		}
 		p.mu.Unlock()
-		// Nothing installs by itself (a half-finished swap is worse than an old version): the Update button
-		// at the top waits for a click, and a notification says once per version that it's there.
-		if fresh && sendNotification != nil {
-			_ = sendNotification("F1 Party "+latest+" is out", "Open F1 Party and click Update at the top.")
-		}
 		return latest, nil
 	}
+	p.mu.Lock()
+	// a new version, or the same one whose files are there now (the release is published before its
+	// files are all uploaded)
+	fresh := p.update == nil || p.update.Version != u.Version
+	if fresh || (u.Auto && !p.update.Auto && p.update.Busy == "") {
+		p.update = u
+	}
+	p.mu.Unlock()
+	// Nothing installs by itself (a half-finished swap is worse than an old version): the Update button
+	// at the top waits for a click, and a notification says once per version that it's there.
+	if fresh && sendNotification != nil {
+		if u.Test {
+			_ = sendNotification("F1 Party test build "+latest+" is ready", "Open F1 Party and click Update at the top.")
+		} else {
+			_ = sendNotification("F1 Party "+latest+" is out", "Open F1 Party and click Update at the top.")
+		}
+	}
+	return latest, nil
+}
+
+// InstallTestBuild (Settings → Updates): install the newest test build, also when it's the version running
+// now (to test an install again).
+func (p *Party) InstallTestBuild() error {
+	u, err := newestRelease(true)
+	if err != nil {
+		return err
+	}
+	if u == nil || !u.Test {
+		return errors.New("there is no test build yet")
+	}
+	if !u.Auto {
+		return errors.New("F1 Party can't install it by itself here: download it from the release page")
+	}
+	u.forced = true
+	p.mu.Lock()
+	if p.update == nil || p.update.Busy == "" {
+		p.update = u
+	}
+	p.mu.Unlock()
+	return p.InstallUpdate()
 }
 
 // updateCheckNow: check for an update right away (opened again from the tray); at most once a minute.
