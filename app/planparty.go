@@ -131,6 +131,23 @@ func (p *Party) hostProposals() {
 	}
 }
 
+// proposalsPlanned (host): this session is planned now (from the calendar's own Plan): the guests'
+// proposals for it count as planned, so whoever proposed it is going.
+func (p *Party) proposalsPlanned(session int) {
+	s := p.Snapshot()
+	p.mu.Lock()
+	for _, x := range s.Proposals {
+		if x.Session == session {
+			p.planDone = append(p.planDone, x.Key)
+		}
+	}
+	if len(p.planDone) > 20 {
+		p.planDone = p.planDone[len(p.planDone)-20:]
+	}
+	p.mu.Unlock()
+	p.hostProposals()
+}
+
 // AnswerProposal (host): plan a guest's proposal for this party, or turn it down.
 func (p *Party) AnswerProposal(key string, accept bool) error {
 	s := p.Snapshot()
@@ -190,9 +207,11 @@ func (p *Party) guestPlans() {
 // goingToProposed (guest): the host planned your proposal; answer "going" for you once the plan reaches
 // you as a planned party of the host's (friends and teammates see those; it can take a moment).
 func (p *Party) goingToProposed(session int, hostID string) {
-	for range 12 {
-		pokePeople()
-		time.Sleep(10 * time.Second)
+	for i := range 60 { // the relay pokes us when the host's plans change; look every 2 s for 2 minutes
+		if i%5 == 0 {
+			pokePeople()
+		}
+		time.Sleep(2 * time.Second)
 		for _, sp := range sharedPlans() {
 			if sp.Session != session || sp.Mine || (hostID != "" && sp.Owner != hostID) {
 				continue

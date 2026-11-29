@@ -839,6 +839,15 @@ func Plan(key int, at int64, name, code string) (*plan, error) {
 	if pl.At, pl.Replay, err = planWhen(s, at); err != nil {
 		return nil, err
 	}
+	// planned already: the same plan (its answers stay with its id); at another time it moves, same id
+	for _, x := range loadConfig().Plans {
+		if x.Session == pl.Session {
+			if x.At == pl.At && x.Replay == pl.Replay {
+				return &x, nil
+			}
+			pl.ID = x.ID
+		}
+	}
 	if len(discordDests()) > 0 {
 		if err := toAllDests(func(d string) error { return announcePlan(d, name, pl) }); err != nil {
 			log.Printf("plan announcement: %v", err)

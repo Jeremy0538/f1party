@@ -663,6 +663,9 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 			http.Error(w, err.Error(), 400)
 			return
 		}
+		if st.Mode == "host" {
+			party.proposalsPlanned(in.Session) // a guest proposed it: they're going
+		}
 		writeJSON(w, pl)
 	})
 	// The host plans a guest's proposal, or turns it down.
