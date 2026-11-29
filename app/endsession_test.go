@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -47,16 +48,30 @@ func TestEndSession(t *testing.T) {
 	}
 }
 
-// A guest's own pause or play becomes a request to the host that rides on the guest's status; a skip doesn't.
-func TestAskHost(t *testing.T) {
+// Only the host pauses the party: a guest's pause, also "for everyone" from the Stream Deck, is just theirs.
+// A guest's proposal rides on their status and reads back the same.
+func TestGuestPauseAndProposal(t *testing.T) {
 	p := &Party{st: Status{Mode: "guest"}, host: &FeedState{T: "state"}}
-	p.askHost("p")
-	if p.req != "p1" {
-		t.Fatalf("pause request %q", p.req)
+	if err := p.Pause(true, true); err != nil || !p.hold || p.req != "" {
+		t.Fatalf("guest pause: hold %v, request %q, %v", p.hold, p.req, err)
 	}
-	p.askHost("r")
-	if p.req != "r2" {
-		t.Fatalf("play request %q", p.req)
+	if p.Pause(false, true); p.hold || !p.forceSync {
+		t.Fatal("guest play should end the hold and catch up")
+	}
+	if n, k, at, ok := parseProposal("q3.9876." + strconv.FormatInt(1800000000, 36)); !ok || n != "3" || k != 9876 || at != 1800000000 {
+		t.Fatalf("proposal read as %q %d %d %v", n, k, at, ok)
+	}
+	if _, _, at, ok := parseProposal("q4.9876.0"); !ok || at != 0 {
+		t.Fatal("a live proposal (time 0) should read")
+	}
+	for _, bad := range []string{"p3", "q3.x.1", "q3.9876", "", "q1234567.1.1"} {
+		if _, _, _, ok := parseProposal(bad); ok {
+			t.Fatalf("%q read as a proposal", bad)
+		}
+	}
+	fs := FeedState{Plans: []PartyPlan{{Session: 1, At: 5, Title: "x"}, {Session: 0, At: 5}}, PlanDone: []string{"abc.3", "bad id.1", "nodot"}}
+	if !cleanHostState(&fs) || len(fs.Plans) != 1 || len(fs.PlanDone) != 1 {
+		t.Fatalf("host plans not checked: %+v", fs)
 	}
 	p.SetAutoSync(false)
 	if !p.autoOff || p.st.AutoSync {

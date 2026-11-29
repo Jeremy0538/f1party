@@ -8,10 +8,13 @@ package main
 // same Ctrl+Win+Left/Right shortcut a person would press (the same way the plugin does it).
 
 import (
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -157,6 +160,7 @@ func toF1Desktop() {
 		vdMade = newDesktop(name, len(ids))
 		return
 	}
+	shellNameDesktop(ids[target], name) // Task View shows "F1", not "Desktop 2" until the next sign-in
 	switchDesktop(cur, target)
 }
 
@@ -210,6 +214,7 @@ func newDesktop(name string, had int) string {
 				_ = k.SetStringValue("Name", name)
 				k.Close()
 			}
+			shellNameDesktop(ids[len(ids)-1], name)
 			time.Sleep(300 * time.Millisecond)
 			return ids[len(ids)-1]
 		}
@@ -268,3 +273,83 @@ func leaveF1Desktop(remove bool) {
 // desktopsSupported / placesSupported: whether the settings for these show on this computer.
 func desktopsSupported() bool { return true }
 func placesSupported() bool   { return true }
+
+// ---------------------------------------------------------------- the desktop's name, shown at once
+
+// Windows shows a desktop's name in Task View and the taskbar from what its shell holds, not from the
+// registry (that is read only at the next sign-in). The shell's own interface for desktops sets it right
+// away; it is internal to Windows, so this is the Windows 11 24H2+ layout (the one the F1 Race Control
+// Stream Deck plugin uses as well). When it isn't there, the registry name stays the only one.
+var (
+	clsidImmersiveShell  = windows.GUID{Data1: 0xC2F03A33, Data2: 0x21F5, Data3: 0x47FA, Data4: [8]byte{0xB4, 0xBB, 0x15, 0x63, 0x62, 0xA2, 0xF2, 0x39}}
+	sidVDManagerInternal = windows.GUID{Data1: 0xC5E0CDCA, Data2: 0x7B6E, Data3: 0x41B2, Data4: [8]byte{0x9F, 0xC4, 0xD9, 0x39, 0x75, 0xCC, 0x46, 0x7B}}
+	iidVDManagerInternal = windows.GUID{Data1: 0x53F5CA0B, Data2: 0x158F, Data3: 0x4124, Data4: [8]byte{0x90, 0x0C, 0x05, 0x71, 0x58, 0x06, 0x0B, 0x27}}
+	iidIServiceProvider  = windows.GUID{Data1: 0x6D5140C1, Data2: 0x7436, Data3: 0x11CE, Data4: [8]byte{0x80, 0x34, 0x00, 0xAA, 0x00, 0x60, 0x09, 0xFA}}
+	ole32                = windows.NewLazySystemDLL("ole32.dll")
+	combase              = windows.NewLazySystemDLL("combase.dll")
+	procCoCreateInstance = ole32.NewProc("CoCreateInstance")
+	procWindowsCreateStr = combase.NewProc("WindowsCreateString")
+	procWindowsDeleteStr = combase.NewProc("WindowsDeleteString")
+	shellNamed           = map[string]string{} // desktop id → the name set in the shell during this run
+	shellNamedMu         sync.Mutex
+)
+
+// comCall calls method index i of the COM object obj (its vtable), returning the HRESULT.
+func comCall(obj unsafe.Pointer, i int, args ...uintptr) uintptr {
+	vtbl := *(**[32]uintptr)(obj)
+	r, _, _ := syscall.SyscallN(vtbl[i], append([]uintptr{uintptr(obj)}, args...)...)
+	return r
+}
+
+func comRelease(obj unsafe.Pointer) {
+	if obj != nil {
+		comCall(obj, 2)
+	}
+}
+
+// shellNameDesktop gives desktop id (registry form, {…}) its name in the shell, once per name and run.
+// Returns whether the shell took it.
+func shellNameDesktop(id, name string) bool {
+	shellNamedMu.Lock()
+	defer shellNamedMu.Unlock()
+	if shellNamed[id] == name {
+		return true
+	}
+	guid, err := windows.GUIDFromString(id)
+	if err != nil {
+		return false
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err == nil {
+		defer windows.CoUninitialize()
+	}
+	var sp unsafe.Pointer
+	if hr, _, _ := procCoCreateInstance.Call(uintptr(unsafe.Pointer(&clsidImmersiveShell)), 0, 4, // CLSCTX_LOCAL_SERVER
+		uintptr(unsafe.Pointer(&iidIServiceProvider)), uintptr(unsafe.Pointer(&sp))); hr != 0 || sp == nil {
+		return false
+	}
+	defer comRelease(sp)
+	var mgr unsafe.Pointer // IServiceProvider::QueryService = 3
+	if comCall(sp, 3, uintptr(unsafe.Pointer(&sidVDManagerInternal)), uintptr(unsafe.Pointer(&iidVDManagerInternal)),
+		uintptr(unsafe.Pointer(&mgr))) != 0 || mgr == nil {
+		return false
+	}
+	defer comRelease(mgr)
+	var desk unsafe.Pointer // IVirtualDesktopManagerInternal::FindDesktop = 14
+	if comCall(mgr, 14, uintptr(unsafe.Pointer(&guid)), uintptr(unsafe.Pointer(&desk))) != 0 || desk == nil {
+		return false
+	}
+	defer comRelease(desk)
+	u, _ := windows.UTF16FromString(name)
+	var hs uintptr
+	if hr, _, _ := procWindowsCreateStr.Call(uintptr(unsafe.Pointer(&u[0])), uintptr(len(u)-1), uintptr(unsafe.Pointer(&hs))); hr != 0 {
+		return false
+	}
+	defer procWindowsDeleteStr.Call(hs)
+	if comCall(mgr, 16, uintptr(desk), hs) != 0 { // SetDesktopName = 16
+		return false
+	}
+	shellNamed[id] = name
+	return true
+}

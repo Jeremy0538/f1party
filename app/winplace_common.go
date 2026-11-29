@@ -59,7 +59,9 @@ func wpMainTitle(mv bool, title string, titles []string) bool {
 		return false
 	}
 	for _, t := range titles {
-		if strings.HasPrefix(title, t+" —") {
+		// case-blind: the stream is "F1 LIVE" in the API but its window may say "F1 Live"; a feed taken for the
+		// main window got the main window's place (the left of the screen)
+		if strings.HasPrefix(strings.ToLower(title), strings.ToLower(t)+" —") {
 			return false
 		}
 	}

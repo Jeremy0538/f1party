@@ -146,3 +146,57 @@ const battleFitJS = `(async want => {
   keep.filter(n => !shown.includes(n)).forEach(n => toggleDriver(n));
   return 'ok:' + keep.length;
 })`
+
+// uf1FitJS makes a viewer window's content fit its window: zoomed out as far as needed, no scroll bars
+// (Track Information was 119 px high in a 94 px window). It keeps fitting when the content or the window
+// changes; once per page.
+const uf1FitJS = `(() => {
+  if (window.__f1pFit) return 'ok';
+  const fit = () => {
+    const d = document.documentElement, b = document.body;
+    if (!b) return;
+    d.style.overflow = 'hidden'; b.style.overflow = 'hidden';
+    // A row of blocks (Track Information): the viewer sizes its text to the window itself; only a block that
+    // is taller than the window (Progress) is made smaller, the rest stays as the viewer draws it.
+    const rows = [...document.querySelectorAll('.wrapperh')];
+    if (rows.length) {
+      d.style.zoom = '1';
+      for (const row of rows) {
+        const box = row.getBoundingClientRect(), room = Math.min(box.height, innerHeight);
+        for (const el of row.children) {
+          el.style.zoom = '1';
+          const h = el.getBoundingClientRect().height;
+          if (h > room + 1) el.style.zoom = String(Math.floor(room / h * 1000) / 1000);
+        }
+        // what still doesn't fit whole (Progress' third line) is left out, not shown as a sliver
+        for (const el of row.querySelectorAll('p, h1, h2')) {
+          el.style.visibility = '';
+          if (el.getBoundingClientRect().bottom > innerHeight + 0.5) el.style.visibility = 'hidden';
+        }
+      }
+      return;
+    }
+    // any other window: zoomed out as a whole until all of it fits
+    d.style.zoom = '1';
+    let w = 0, h = 0;
+    for (const el of b.querySelectorAll('*')) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) { w = Math.max(w, r.right); h = Math.max(h, r.bottom); }
+    }
+    const z = Math.min(1, innerWidth / Math.max(1, w), innerHeight / Math.max(1, h));
+    if (z < 1) d.style.zoom = String(Math.floor(z * 1000) / 1000);
+  };
+  window.__f1pFit = setInterval(fit, 2000);
+  addEventListener('resize', fit);
+  fit();
+  return 'ok';
+})()`
+
+// uf1FitWindows: every viewer window except its main window and the empty drag pages fits its content.
+func uf1FitWindows() {
+	for _, p := range uf1Pages() {
+		if strings.HasPrefix(p.URL, "file:") {
+			cdpEvalString(p, uf1FitJS, 3*time.Second)
+		}
+	}
+}

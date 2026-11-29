@@ -279,8 +279,9 @@ var watchNow struct {
 
 // afterSetup runs once a setup is opening: wait for the timing, then the onboards, Live Timing, Ultimate F1
 // Viewer and battle mode (in the background; each part only when it is on).
-func afterSetup(setup, contentID string) {
+func afterSetup(setup, contentID string, expected []expPlayer) {
 	go func() {
+		checkSetupPlayers(expected) // steps 2 and 3: every stream in its place, then F1 Live fullscreen
 		c := loadConfig()
 		timing := false
 		for i := 0; i < 25 && !timing; i++ {
@@ -309,6 +310,7 @@ func afterSetup(setup, contentID string) {
 						break
 					}
 				}
+				uf1FitWindows() // no scroll bars in the small windows
 				watchNow.mu.Lock()
 				race := watchNow.kind == "race"
 				watchNow.mu.Unlock()
@@ -329,6 +331,167 @@ func afterSetup(setup, contentID string) {
 	}()
 }
 
+// expPlayer: one stream of a setup as it was opened: its title ("F1 LIVE", "NOR" …), where it belongs and
+// whether it is fullscreen there (restoreJS writes the list).
+type expPlayer struct {
+	Title string `json:"title"`
+	B     mvRect `json:"b"`
+	FS    bool   `json:"fs"`
+}
+
+// checkSetupPlayers checks, after MultiViewer opened a setup, that each step happened, and fixes what didn't:
+//  1. every stream of the setup is there (waits up to 45 s for the last ones);
+//  2. every stream that isn't fullscreen is where the setup has it (else it is put there, checked again);
+//  3. a stream the setup has fullscreen (F1 Live): first in its own place (bottom right), then fullscreen,
+//     checked until it is.
+func checkSetupPlayers(exp []expPlayer) {
+	if len(exp) == 0 {
+		return
+	}
+	find := func(ps []Player, title string) *Player {
+		for i := range ps {
+			if ps[i].StreamData != nil && strings.EqualFold(ps[i].StreamData.Title, title) {
+				return &ps[i]
+			}
+		}
+		return nil
+	}
+	missing := func(ps []Player) []string {
+		var out []string
+		for _, e := range exp {
+			if e.Title != "" && find(ps, e.Title) == nil {
+				out = append(out, e.Title)
+			}
+		}
+		return out
+	}
+	var ps []Player
+	for i := 0; i < 45; i++ {
+		ps, _ = players()
+		if len(missing(ps)) == 0 {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	if m := missing(ps); len(m) > 0 {
+		log.Printf("setup check: streams not opened: %s", strings.Join(m, ", "))
+	}
+	setBounds := func(id string, b mvRect) {
+		_ = gql(`mutation($id: ID!, $x: Int!, $y: Int!, $w: Int!, $h: Int!) { playerSetBounds(id: $id, bounds: { x: $x, y: $y, width: $w, height: $h }) }`,
+			map[string]any{"id": id, "x": int(b.X), "y": int(b.Y), "w": int(b.Width), "h": int(b.Height)}, nil)
+	}
+	near := func(a *mvRect, b mvRect) bool {
+		d := func(x, y float64) bool { return x-y <= 16 && y-x <= 16 }
+		return a != nil && d(a.X, b.X) && d(a.Y, b.Y) && d(a.Width, b.Width) && d(a.Height, b.Height)
+	}
+	for round := 0; round < 1; round++ { // once: the setup should have it right; this only catches a miss
+		ps, _ = players()
+		var off []string
+		for _, e := range exp {
+			p := find(ps, e.Title)
+			if e.FS || p == nil || near(p.Bounds, e.B) {
+				continue
+			}
+			off = append(off, e.Title)
+			setBounds(p.ID, e.B)
+		}
+		if len(off) == 0 {
+			break
+		}
+		log.Printf("setup check: put back in place: %s", strings.Join(off, ", "))
+		time.Sleep(1500 * time.Millisecond)
+	}
+	// the fullscreen stream (F1 Live): the setup itself opens it in its place, fullscreen and on top
+	// (restoreJS); here it is only checked, and made fullscreen once if MultiViewer didn't
+	for _, e := range exp {
+		if !e.FS {
+			continue
+		}
+		ps, _ = players()
+		p := find(ps, e.Title)
+		if p == nil || p.Fullscreen {
+			continue
+		}
+		log.Printf("setup check: %s wasn't fullscreen", e.Title)
+		_ = gql(`mutation($id: ID!) { playerSetFullscreen(id: $id, fullscreen: true) }`, map[string]any{"id": p.ID}, nil)
+	}
+}
+
+// mainCornerDIP: F1 Live's place on the main monitor: the right half's width at 16:9, at the bottom of the work area in MultiViewer's own coordinates
+// (Electron's, scaled: 2560x1392 on a 3840x2160 monitor at 150 %), read from MultiViewer's main window, which
+// is on the main monitor (left half).
+func mainCornerDIP() (mvRect, bool) {
+	pages, err := cdpPages()
+	if err != nil {
+		return mvRect{}, false
+	}
+	for _, p := range pages {
+		if p.Type != "page" || !isMainWindow(p) {
+			continue
+		}
+		v, err := cdpEval(p, "JSON.stringify([screen.availLeft, screen.availTop, screen.availWidth, screen.availHeight])", 3*time.Second)
+		if err != nil {
+			continue
+		}
+		var js string
+		var a [4]float64
+		if json.Unmarshal(v, &js) != nil || json.Unmarshal([]byte(js), &a) != nil || a[2] < 400 || a[3] < 300 {
+			continue
+		}
+		// the right half's full width at 16:9, down at the bottom (Ultimate F1 Viewer fills the rest above)
+		w := float64(int(a[2] / 2))
+		h := float64(int(w * 9 / 16))
+		return mvRect{X: a[0] + a[2] - w, Y: a[1] + a[3] - h, Width: w, Height: h}, true
+	}
+	return mvRect{}, false
+}
+
+// showAppsChecked: MultiViewer's main window visible on the left half of the main monitor and Ultimate F1
+// Viewer's on the right above F1 Live's place (when it runs), checked and tried again up to tries times.
+func showAppsChecked(tries int) {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	wantMV, wantUf1 := mvRunning(), false
+	if _, ok := uf1Main(); ok {
+		wantUf1 = true
+	}
+	if !wantMV && !wantUf1 {
+		return
+	}
+	mvOK, uf1OK := false, false
+	for i := 0; i < tries; i++ {
+		main := ""
+		if pages, err := cdpPages(); err == nil {
+			for _, p := range pages {
+				if p.Type == "page" && isMainWindow(p) && p.Title != "" {
+					main = p.Title
+					break
+				}
+			}
+		}
+		m, u := winShowApps(main)
+		mvOK, uf1OK = mvOK || m, uf1OK || u
+		if (mvOK || !wantMV) && (uf1OK || !wantUf1) {
+			return
+		}
+		time.Sleep(time.Second)
+	}
+	log.Printf("app windows: MultiViewer shown=%v, Ultimate F1 Viewer shown=%v", mvOK || !wantMV, uf1OK || !wantUf1)
+}
+
+// mvMainTitle: the title of MultiViewer's main window ("" when it can't be read).
+func mvMainTitle() string {
+	if pages, err := cdpPages(); err == nil {
+		for _, p := range pages {
+			if p.Type == "page" && isMainWindow(p) && p.Title != "" {
+				return p.Title
+			}
+		}
+	}
+	return ""
+}
+
 // placeSoon: a stream opened without a setup still gets the saved window places, once its window is there.
 func placeSoon() {
 	go func() {
@@ -346,6 +509,7 @@ func watchLoop() {
 	battleLap := 0 // lap of the last battle mode update
 	for {
 		time.Sleep(5 * time.Second)
+		uf1FitWindows() // viewer windows opened again (battle mode reloads) fit their content too
 		c := loadConfig()
 		if c.RestOn && c.RestLive && time.Since(restAt) >= 10*time.Second {
 			restAt = time.Now()

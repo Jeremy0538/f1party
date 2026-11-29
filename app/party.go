@@ -50,6 +50,10 @@ type FeedState struct {
 	// Seek: sent by hosts up to 1.17, which took guests' seek requests ("s…@", "t…@") and moved the party.
 	// Only the host skips now (#30): hosts no longer send it, so older guests don't ask either.
 	Seek bool `json:"seek,omitempty"`
+	// Plans: what the host planned for this party (planparty.go); PlanDone: guests' proposals the host
+	// answered (member id + "." + request number).
+	Plans    []PartyPlan `json:"plans,omitempty"`
+	PlanDone []string    `json:"planDone,omitempty"`
 }
 
 type Member struct {
@@ -57,7 +61,7 @@ type Member struct {
 	Name   string   `json:"name"`
 	ID     string   `json:"id,omitempty"`     // random id per app, sent as "name#id" (picks a new host)
 	V      bool     `json:"v,omitempty"`      // the relay checked the id (the app proved it with its secret)
-	Req    string   `json:"-"`                // pause request riding on the status ("p3" = pause, "r3" = resume)
+	Req    string   `json:"-"`                // request riding on the status: a plan proposal ("q3.<session>.<time>")
 	Offers []string `json:"-"`                // friend requests riding on the status (first characters of ids)
 	Me     bool     `json:"me,omitempty"`     // this app
 	Friend bool     `json:"friend,omitempty"` // a friend already
@@ -86,6 +90,9 @@ type Status struct {
 	Countdown  float64   `json:"countdown,omitempty"` // seconds until "Start together" plays
 	Update     *Update   `json:"update,omitempty"`
 	Version    string    `json:"version"`
+	Plans      []PartyPlan `json:"plans,omitempty"`     // guest: what the host planned for the party
+	Proposed   *PartyPlan  `json:"proposed,omitempty"`  // guest: your proposal, waiting for the host
+	Proposals  []Proposal  `json:"proposals,omitempty"` // host: the guests' open proposals
 }
 
 type FeedInfo struct {
@@ -127,10 +134,12 @@ type Party struct {
 
 	// Pausing from the Stream Deck (F1 Race Control's Pause key).
 	hold          bool              // paused just for you: the party plays on (guest: no syncing; host: guests keep going)
-	askHoldTo     time.Time         // guest: asked the host to pause/resume everyone; don't undo our own pause meanwhile
-	req           string            // guest: last request to the host ("p3"/"r3")
+	holdMV        bool              // guest: the hold started with a pause in MultiViewer (playing there ends it)
+	holdAt        time.Time         // when the hold started
+	req           string            // guest: last request to the host (a plan proposal, planparty.go)
 	reqN          int               // guest: request counter
-	seenReq       map[string]string // host: last request seen per member
+	proposed      *PartyPlan        // guest: the proposal in req, for the window
+	planDone      []string          // host: proposals answered (planned or turned down)
 	hostSince     time.Time         // when this app started hosting this party
 	hostOffAt     time.Time         // guest: since when the host has been offline
 	switches      switchLimit       // guest: how often the host changed the session lately (spam guard)
@@ -161,9 +170,9 @@ func newMemberID() string {
 	return string(b)
 }
 
-// Pause (F1 Race Control's Pause key, which pauses your own MultiViewer itself). everyone: the whole party
-// pauses or plays (a guest asks the host, whose stream everyone follows); otherwise just you, and the party
-// plays on (you catch up when you play again).
+// Pause (F1 Race Control's Pause key, which pauses your own MultiViewer itself). Only the host pauses the
+// party: the host with everyone pauses or plays for all, otherwise just for themselves (guests play on). A
+// guest's pause is always just theirs: the party plays on, and they catch up when they play again.
 func (p *Party) Pause(paused, everyone bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -173,19 +182,9 @@ func (p *Party) Pause(paused, everyone bool) error {
 	case "host":
 		p.hold = paused && !everyone
 	case "guest":
-		if everyone {
-			p.hold = false
-			p.reqN++
-			p.req = fmt.Sprintf("r%d", p.reqN)
-			if paused {
-				p.req = fmt.Sprintf("p%d", p.reqN)
-			}
-			p.askHoldTo = time.Now().Add(4 * time.Second)
-		} else {
-			p.hold = paused
-			if !paused {
-				p.forceSync = true
-			}
+		p.hold, p.holdMV, p.holdAt = paused, false, time.Now()
+		if !paused {
+			p.forceSync = true
 		}
 	}
 	return nil
@@ -224,18 +223,6 @@ func (p *Party) SetAutoSync(on bool) {
 		p.forceSync = true // back on: catch up now
 	}
 	p.mu.Unlock()
-}
-
-// askHost (guest): ask the host to do what this guest just did in MultiViewer: "p" pause, "r" play. The
-// request rides on the guest's status; the host does it and everyone follows the host. A guest's skip is not
-// asked for: only the host moves the party in time (#30).
-func (p *Party) askHost(kind string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.hold = false
-	p.reqN++
-	p.req = fmt.Sprintf("%s%d", kind, p.reqN)
-	p.askHoldTo = time.Now().Add(5 * time.Second)
 }
 
 // StartTogether (host): pause on the current frame, count down 5 seconds, then everyone plays at once.
@@ -341,7 +328,7 @@ func (p *Party) Start(mode, code, name string) {
 	p.samples, p.host = nil, nil
 	p.ended, p.skip, p.handover = false, "", ""
 	p.hostOffAt, p.countdownAt = time.Time{}, 0
-	p.hold, p.askHoldTo, p.req, p.seenReq = false, time.Time{}, "", map[string]string{}
+	p.hold, p.holdMV, p.req, p.proposed, p.planDone = false, false, "", nil, nil
 	p.hostSince = time.Time{}
 	p.rejoinHost = false
 	p.offers, p.askedSeen, p.declined = map[string]bool{}, map[string]bool{}, map[string]bool{}
@@ -498,6 +485,7 @@ func (p *Party) readLoop(ctx context.Context, c *websocket.Conn) int {
 					p.host, p.hostWhen = &fs, time.Now()
 				}
 				p.mu.Unlock()
+				p.guestPlans()
 			}
 		case "host":
 			var m struct{ Online bool }
@@ -592,9 +580,7 @@ func (p *Party) hostLoop(ctx context.Context) {
 			continue
 		}
 		feed := mainFeed(ps, "")
-		if feed != nil {
-			p.hostRequests(ps, feed.StreamData.ContentID)
-		}
+		p.hostProposals()
 		fs := FeedState{T: "state", None: true}
 		p.mu.Lock()
 		if feed != nil {
@@ -692,13 +678,17 @@ func (p *Party) hostLoop(ctx context.Context) {
 		if o := p.offerWire(20); o != "" {
 			fs.Friends = strings.Split(o, ",")
 		}
+		p.mu.Lock()
+		fs.PlanDone = append([]string(nil), p.planDone...)
+		p.mu.Unlock()
+		fs.Plans = hostPlans()
 		if !clockOK {
 			continue
 		}
 		// send on any discontinuity (pause/play, seek, new stream) right away, otherwise once a second
 		changed := fs.None != lastSent.None || fs.ContentID != lastSent.ContentID || fs.Paused != lastSent.Paused || fs.Title != lastSent.Title ||
 			fs.CountdownAt != lastSent.CountdownAt || fs.Resync != lastSent.Resync || fs.Ended != lastSent.Ended || fs.NewHost != lastSent.NewHost ||
-			strings.Join(fs.Friends, ",") != strings.Join(lastSent.Friends, ",")
+			strings.Join(fs.Friends, ",") != strings.Join(lastSent.Friends, ",") || plansKey(fs) != plansKey(lastSent)
 		if !changed && !fs.None && !fs.Paused && lastSent.At > 0 {
 			expected := lastSent.Time + (fs.At-lastSent.At)/1000
 			changed = math.Abs(fs.Time-expected) > 0.5
@@ -739,7 +729,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 		pluginRetry  time.Time
 		startedFor   float64 // "Start together" countdown this guest has already started playing on
 		resyncSeen   = -1    // host's resync number last acted on (-1: none seen yet)
-		sentReq      string  // pause request last sent to the host
+		sentReq      string  // request last sent to the host
 		sentOffers   string  // friend requests last sent
 		// what this guest's stream did last tick, to tell their own pause/play/skip from ours
 		prevLocal      float64
@@ -781,18 +771,17 @@ func (p *Party) guestLoop(ctx context.Context) {
 			if time.Since(lastReport) > 2*time.Second || req != sentReq || p.offerWire(3) != sentOffers {
 				st := status
 				offers := p.offerWire(3)
+				rest := ""
 				if offers != "" {
-					// the relay keeps 64 characters of a status: room for the requests behind it
-					if r := []rune(st); len(r) > 30 {
-						st = string(r[:30]) + "…"
-					}
-					st += "|" + req + "|" + offers // friend requests ride on the status too
+					rest = "|" + req + "|" + offers // friend requests ride on the status too
 				} else if req != "" {
-					if r := []rune(st); len(r) > 30 {
-						st = string(r[:30]) + "…"
-					}
-					st += "|" + req // a pause/play/seek request for the host rides on the status
+					rest = "|" + req // a plan proposal for the host rides on the status
 				}
+				// the relay keeps 64 characters of a status: room for the requests behind it
+				if r := []rune(st); rest != "" && len(r)+len(rest) > 64 {
+					st = string(r[:max(0, 63-len(rest))]) + "…"
+				}
+				st += rest
 				p.send(map[string]any{"t": "report", "drift": drift, "status": st})
 				lastReport, sentReq, sentOffers = time.Now(), req, offers
 			}
@@ -990,24 +979,24 @@ func (p *Party) guestLoop(ctx context.Context) {
 			continue
 		}
 
-		// Paused just for you, or waiting for the host to take up your pause/play: leave your stream alone.
+		// Paused just for you: leave your stream alone. Played again in MultiViewer: catch up with the party.
 		p.mu.Lock()
-		hold, asking, auto := p.hold, time.Now().Before(p.askHoldTo), !p.autoOff
+		hold, auto := p.hold, !p.autoOff
+		if hold && p.holdMV && !feed.State.Paused && time.Since(p.holdAt) > 1500*time.Millisecond {
+			p.hold, p.holdMV, hold, force = false, false, false, true
+			prevAt = time.Time{}
+		}
 		p.mu.Unlock()
 		if hold {
 			status = "Paused just for you; the party plays on"
 			report()
 			continue
 		}
-		if asking && feed.State.Paused != host.Paused {
-			status = "Asking the host…"
-			report()
-			continue
-		}
-		// Did this guest pause or play in MultiViewer itself (not us following the host)? Then the whole party
-		// does it: we ask the host, everyone follows the host. A skip only the host may do: ours is taken back
-		// to the host's moment at once (#30). With auto-sync off it stays your own: your stream runs on its own,
-		// so your pause or skip is only yours (Sync to host brings you back).
+		// Did this guest pause in MultiViewer itself (not us following the host)? Only the host pauses the
+		// party: the guest's pause is just theirs, the party plays on (they catch up on play). Playing while
+		// the host paused is taken back. A skip only the host may do: ours is taken back to the host's moment
+		// at once (#30). With auto-sync off it stays your own: your stream runs on its own, so your pause or
+		// skip is only yours (Sync to host brings you back).
 		acted := false
 		if auto && prevFeed == feed.ID && !prevAt.IsZero() && time.Since(prevAt) < 1500*time.Millisecond && time.Now().After(settleUntil) &&
 			time.Since(mirroredAt) > 1500*time.Millisecond && host.CountdownAt == 0 && resumeAt.IsZero() {
@@ -1018,21 +1007,20 @@ func (p *Party) guestLoop(ctx context.Context) {
 			switch {
 			case feed.State.Paused != prevPaused && host.Paused == prevHostPaused && feed.State.Paused != host.Paused:
 				if feed.State.Paused {
-					p.askHost("p")
+					p.mu.Lock()
+					p.hold, p.holdMV, p.holdAt = true, true, time.Now()
+					p.mu.Unlock()
+					acted = true
 				} else {
-					p.askHost("r")
+					skipNoteUntil = time.Now().Add(4 * time.Second) // played while the host paused: back to paused
 				}
-				acted = true
 			case math.Abs(local-expected) > 3:
 				force, skipNoteUntil = true, time.Now().Add(4*time.Second)
 			}
 		}
 		prevLocal, prevAt, prevPaused, prevHostPaused, prevFeed = local, time.Now(), feed.State.Paused, host.Paused, feed.ID
 		if acted {
-			p.mu.Lock()
-			req = p.req
-			p.mu.Unlock()
-			status = "Taking the party along…"
+			status = "Paused just for you; the party plays on"
 			report()
 			continue
 		}
@@ -1198,7 +1186,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 			}
 		}
 		if time.Now().Before(skipNoteUntil) {
-			status = "Only the host can skip"
+			status = "Only the host can skip or play the party"
 		}
 		report()
 	}
@@ -1219,42 +1207,6 @@ func feedInfo(f *Player) *FeedInfo {
 	}
 	tm, _ := f.Time()
 	return &FeedInfo{Title: f.StreamData.Title, Time: tm, Paused: f.State.Paused, Live: f.State.Live}
-}
-
-// hostRequests (host): a guest pressed Pause for the whole party; pause or play the world feed, and everyone
-// follows. Requests already there in the first seconds of hosting are only remembered (they were meant for
-// the previous host); after that every new request counts, also a newly joined guest's first one.
-func (p *Party) hostRequests(ps []Player, contentID string) {
-	p.mu.Lock()
-	if p.seenReq == nil {
-		p.seenReq = map[string]string{}
-	}
-	settled := !p.hostSince.IsZero() && time.Since(p.hostSince) > 5*time.Second
-	var act []string
-	for _, m := range p.st.Members {
-		if m.Role != "guest" || m.ID == "" {
-			continue
-		}
-		last, known := p.seenReq[m.ID]
-		if m.Req != last {
-			p.seenReq[m.ID] = m.Req
-			if (known || settled) && m.Req != "" {
-				act = append(act, m.Req)
-			}
-		}
-	}
-	p.mu.Unlock()
-	for _, r := range act {
-		if !strings.HasPrefix(r, "p") && !strings.HasPrefix(r, "r") {
-			continue // a guest's seek request (apps up to 1.17) or junk: only the host moves the party in time (#30)
-		}
-		pauseAll(ps, contentID, strings.HasPrefix(r, "p"))
-		if !strings.HasPrefix(r, "p") {
-			p.mu.Lock()
-			p.hold = false
-			p.mu.Unlock()
-		}
-	}
 }
 
 // takeOverHost: the host has been gone for 20 seconds. The guest with the lowest member id becomes the host
@@ -1406,6 +1358,7 @@ func cleanHostState(fs *FeedState) bool {
 		}
 	}
 	fs.Friends = ok
+	cleanPlans(fs, clip)
 	return true
 }
 

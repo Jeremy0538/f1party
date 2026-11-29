@@ -67,13 +67,17 @@ type Player struct {
 		ChannelID *int   `json:"channelId"`
 		Title     string `json:"title"`
 	} `json:"streamData"`
-	Bounds *struct {
-		X      float64 `json:"x"`
-		Y      float64 `json:"y"`
-		Width  float64 `json:"width"`
-		Height float64 `json:"height"`
-	} `json:"bounds"`
-	readAt time.Time // set on a remembered reading (recentPlayers): Time() then counts on from that moment
+	Bounds     *mvRect `json:"bounds"`
+	Fullscreen bool    `json:"fullscreen"`
+	readAt     time.Time // set on a remembered reading (recentPlayers): Time() then counts on from that moment
+}
+
+// mvRect: a window's place in MultiViewer's own (Electron) coordinates, the same ones its setups are saved in.
+type mvRect struct {
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
 }
 
 func (p *Player) Time() (float64, bool) {
@@ -102,7 +106,7 @@ func players() ([]Player, error) {
 	var out struct {
 		Players []Player `json:"players"`
 	}
-	err := gql(`{ players { id type state { paused live currentTime interpolatedCurrentTime } streamData { contentId channelId title } bounds { x y width height } } }`, nil, &out)
+	err := gql(`{ players { id type state { paused live currentTime interpolatedCurrentTime } streamData { contentId channelId title } bounds { x y width height } fullscreen } }`, nil, &out)
 	if err == nil {
 		lastPlayers.Lock()
 		lastPlayers.ps, lastPlayers.at, lastPlayers.gen = out.Players, time.Now(), gen
