@@ -127,6 +127,7 @@ type Party struct {
 	setupBusy  bool      // the Open button is starting MultiViewer and opening a setup: the guest loop waits
 	setupDone  string    // content id the Open button opened a setup for: the guest loop doesn't open it again
 	forceSync  bool      // guest: correct the drift now, whatever its size
+	forceUntil time.Time // guest: "Sync to host" waits for the stream (and the live timing) until then
 
 	id          string  // this app's member id
 	countdownAt float64 // host: relay ms at which "Start together" plays
@@ -276,13 +277,18 @@ func (p *Party) Setup() string { p.mu.Lock(); defer p.mu.Unlock(); return p.setu
 // (not installed, or Stream Deck isn't running) F1 Party opens everything itself, per session type.
 func (p *Party) OpenSetup() string { return effectiveSetup(p.Setup()) }
 
+func (p *Party) forceUntilNow() time.Time { p.mu.Lock(); defer p.mu.Unlock(); return p.forceUntil }
+
 // SyncNow: a guest jumps to the host right away and takes the onboards along; otherwise (host, or not in
 // a party) MultiViewer's own sync pulls the onboards to the world feed.
 func (p *Party) SyncNow() error {
 	p.mu.Lock()
 	guest := p.st.Mode == "guest"
 	if guest {
-		p.forceSync = true
+		// to the host's moment, also when that is far behind live (+40 s in MultiViewer): kept until the
+		// stream has loaded and (live) the timing is there, at most 20 s; a pause just for you ends
+		p.forceSync, p.forceUntil = true, time.Now().Add(20*time.Second)
+		p.hold, p.holdMV = false, false
 	}
 	p.mu.Unlock()
 	if guest {
@@ -869,9 +875,10 @@ func (p *Party) guestLoop(ctx context.Context) {
 
 		p.mu.Lock()
 		host, hostWhen, online, connected, setup := p.host, p.hostWhen, p.st.HostOnline, p.st.Connected, p.setup
-		force := p.forceSync
+		force := p.forceSync || time.Now().Before(p.forceUntil)
 		p.forceSync = false
 		p.mu.Unlock()
+		synced := func() { p.mu.Lock(); p.forceUntil = time.Time{}; p.mu.Unlock() } // the asked sync is done
 		setup = effectiveSetup(setup)
 		now, clockOK := p.relayNow()
 		switch {
@@ -1145,11 +1152,19 @@ func (p *Party) guestLoop(ctx context.Context) {
 				settleUntil, pendingSync, measureLead = time.Now().Add(seekSettle), true, !force
 				status = "Syncing…"
 			}
+			if force {
+				synced()
+			}
+		case force && live && time.Now().Before(p.forceUntilNow()):
+			// live without timing yet (it loads with the stream): wait for it, then sync to the host's moment
+			status = "Waiting for the live timing to sync…"
 		case force && live:
 			// live without timing: can't be compared exactly, just take the onboards along
 			_ = playerSync(feed.ID)
+			synced()
 			status = "In sync (live)"
 		case force:
+			synced()
 			seekTo := target
 			if !host.Paused {
 				seekTo += lead
