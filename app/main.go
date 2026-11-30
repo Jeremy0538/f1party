@@ -77,6 +77,7 @@ func main() {
 			wruntime.Show(appCtx)
 		}
 	}
+	showWindow = show
 	// hostAndInvite: host a party (or keep the one hosted now) and post the invite. With resync (the Stream Deck's
 	// Sync key held), a host that already runs a party first has everyone sync to them.
 	hostAndInvite := func(resync bool) (string, error) {
@@ -289,7 +290,16 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 			Pic  string `json:"pic,omitempty"` // your profile picture's version (none: your initial)
 			// friends, teams, invites or requests changed: the window fetches /api/people again (push.go)
 			PeopleVer int64 `json:"peopleVer"`
-		}{s, open, picVersion(cfg.Pic), peopleVer.Load()})
+			PlanReady *PlanReady `json:"planReady,omitempty"` // a planned party waits for Open / Not now
+		}{s, open, picVersion(cfg.Pic), peopleVer.Load(), planReady()})
+	})
+	mux.HandleFunc("POST /api/plan/answer", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			ID   string `json:"id"`
+			Open bool   `json:"open"`
+		}
+		json.NewDecoder(r.Body).Decode(&in)
+		replyErr(w, party.AnswerPlan(in.ID, in.Open))
 	})
 	// The setup guide or the what's new window was shown: not again (until the next version).
 	mux.HandleFunc("POST /api/welcome/done", func(w http.ResponseWriter, r *http.Request) {

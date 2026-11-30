@@ -55,6 +55,8 @@ type plan struct {
 	// AnnouncedTo: the channels (Discord destinations) it was posted to, so one that failed is tried again
 	// without posting twice to the others
 	AnnouncedTo []string `json:"announcedTo,omitempty"`
+	// Offered: its time came and you were asked whether to open it (it waits for your answer)
+	Offered bool `json:"offered,omitempty"`
 	ByHost      bool     `json:"byHost,omitempty"` // guest: the party's host planned it (shown, not kept)
 }
 
@@ -943,14 +945,15 @@ func (p *Party) runPlans() {
 			case now.After(at.Add(30 * time.Minute)):
 				drop[pl.ID] = true // missed
 			case !now.Before(at.Add(-planLead(pl))):
-				drop[pl.ID] = true
+				// its time: ask first (a notification and a question in the window); nothing opens by itself.
+				// One at a time: a second one at the same moment is asked after the first is answered.
 				if due == nil {
 					x := pl
 					due = &x
-				} else {
-					// two planned parties at once: the first one starts, say so for the other
-					log.Printf("plan %q skipped: %q starts at the same time", pl.Title, due.Title)
-					p.SetNote("Two planned parties at the same time: started " + due.Title + ", not " + pl.Title)
+					if !pl.Offered {
+						pl.Offered = true
+						upd[pl.ID] = pl
+					}
 				}
 			case !pl.Announced && len(discordDests()) > 0 && now.Before(at.Add(-remindBefore)):
 				// planned without a team (or a Discord channel didn't answer): post it where it isn't yet
@@ -976,17 +979,95 @@ func (p *Party) runPlans() {
 						continue
 					}
 					if u, ok := upd[x.ID]; ok && u.At == x.At {
-						x.Announced, x.AnnouncedTo, x.Reminded = u.Announced, u.AnnouncedTo, u.Reminded
+						x.Announced, x.AnnouncedTo, x.Reminded, x.Offered = u.Announced, u.AnnouncedTo, u.Reminded, u.Offered
 					}
 					keep = append(keep, x)
 				}
 				cc.Plans = keep
 			})
 		}
-		if due != nil {
-			p.startPlan(*due, c)
+		offerPlan(due)
+	}
+}
+
+// The planned party that is waiting for "Open" (nil: none). Shown by the window (/api/status), with a
+// notification once when it comes up.
+var planOffer struct {
+	sync.Mutex
+	pl *plan
+}
+
+// PlanReady: what the window asks about.
+type PlanReady struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	At     int64  `json:"at"`
+	Replay bool   `json:"replay,omitempty"`
+}
+
+func offerPlan(pl *plan) {
+	planOffer.Lock()
+	old := planOffer.pl
+	planOffer.pl = pl
+	planOffer.Unlock()
+	if pl == nil || (old != nil && old.ID == pl.ID) {
+		return
+	}
+	log.Printf("plan %q: its time, asking whether to open it", pl.Title)
+	if sendNotification != nil {
+		what := "Your planned F1 Party"
+		if pl.Replay {
+			what += " (replay)"
+		}
+		if sendNotification(what+" can start", pl.Title+" · click to open F1 Party, then Open") == nil {
+			return // the notification brings the window up when clicked (no window jumping up in a game)
 		}
 	}
+	showWindow() // no notifications here: the window itself comes up with the question
+}
+
+// showWindow brings F1 Party's window to the front (set in main).
+var showWindow = func() {}
+
+func planReady() *PlanReady {
+	planOffer.Lock()
+	defer planOffer.Unlock()
+	if planOffer.pl == nil {
+		return nil
+	}
+	return &PlanReady{ID: planOffer.pl.ID, Title: planOffer.pl.Title, At: planOffer.pl.At, Replay: planOffer.pl.Replay}
+}
+
+// AnswerPlan: Open starts the planned party (as it used to at its time), Not now leaves it. Either way the
+// plan is done.
+func (p *Party) AnswerPlan(id string, open bool) error {
+	var pl *plan
+	updateConfig(func(c *config) {
+		var keep []plan
+		for _, x := range c.Plans {
+			if x.ID == id {
+				x := x
+				pl = &x
+				continue
+			}
+			keep = append(keep, x)
+		}
+		c.Plans = keep
+	})
+	planOffer.Lock()
+	if planOffer.pl != nil && planOffer.pl.ID == id {
+		planOffer.pl = nil
+	}
+	planOffer.Unlock()
+	if pl == nil {
+		return errors.New("that planned party isn't there anymore")
+	}
+	if open {
+		p.startPlan(*pl, loadConfig())
+	} else {
+		log.Printf("plan %q: not opened (Not now)", pl.Title)
+	}
+	return nil
 }
 
 // announceTo posts the plan to the Discord channels it isn't on yet; Announced once it is on all of them.

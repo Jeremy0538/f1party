@@ -1592,6 +1592,7 @@ async function refresh() {
 	}
 	$("ver").textContent = s.version;
 	welcome(s.welcome);
+	askPlan(s.planReady);
 	if (s.open === "cal") showTab("cal");
 	const up = s.update;
 	$("update").classList.toggle("hidden", !up);
@@ -2155,6 +2156,16 @@ function showNews(news) {
 	dialog("What's new in F1 Party " + ($("ver").textContent || ""), list, "Got it", async () => {});
 	$("modalcancel").classList.add("hidden");
 	post("/api/welcome/done").catch(() => {});
+}
+// A planned party's time came: nothing opens by itself, the window asks first (once per plan).
+const planAsked = new Set();
+async function askPlan(pr) {
+	if (!pr || planAsked.has(pr.id) || !$("modal").classList.contains("hidden")) return;
+	planAsked.add(pr.id);
+	const at = new Date(pr.at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+	const open = await ask("Your planned party", `${pr.title}${pr.replay ? " (replay)" : ""} starts at ${at}. Open everything now? This starts the party, sends the invite and opens MultiViewer with your setup.`, "Open", "Not now");
+	try { await post("/api/plan/answer", { id: pr.id, open }); }
+	catch (e) { planAsked.delete(pr.id); toast("Couldn't answer the planned party", e.message, false); }
 }
 let welcomed = false;
 function welcome(w) {
