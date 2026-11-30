@@ -633,13 +633,14 @@ func teamCall(path, id string, extra ...any) error {
 func leaveTeam(id string) error {
 	key := teamKeyByID(id)
 	err := teamCall("/team/leave", id)
+	gone := err != nil && strings.Contains(err.Error(), "Unknown team key") // the team is gone anyway
+	if err != nil && !gone {
+		return err // not reached: the key stays, so leaving can be tried again
+	}
 	updateConfig(func(c *config) {
 		c.Teams = slices.DeleteFunc(c.Teams, func(t TeamRef) bool { return t.Key == key })
 	})
-	if err != nil && strings.Contains(err.Error(), "Unknown team key") {
-		return nil // the team is gone anyway
-	}
-	return err
+	return nil
 }
 
 func teamLink(id string) (string, error) {

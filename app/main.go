@@ -474,7 +474,11 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 	})
 	handle("/api/teaminvite/accept", func(w http.ResponseWriter, in *peopleReq) {
 		err := redeemGroupInvite(in.Token)
-		dropTeamInvite(in.Token)
+		// kept when the server couldn't be reached, so Accept can be tried again; gone once it worked or
+		// the link expired / the team is gone
+		if err == nil || strings.Contains(err.Error(), "expired") || strings.Contains(err.Error(), "doesn't exist") {
+			dropTeamInvite(in.Token)
+		}
 		replyErr(w, err)
 	})
 	handle("/api/teaminvite/dismiss", func(w http.ResponseWriter, in *peopleReq) {

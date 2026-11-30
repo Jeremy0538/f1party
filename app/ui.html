@@ -2369,14 +2369,17 @@ function groupFace(rs) {
 	}
 	return g;
 }
+let calSeq = 0; // only the newest calendar answer counts (an older, slower one would undo a newer choice)
 async function refreshCal() {
 	if (tab !== "cal") return;
+	const seq = ++calSeq;
 	let d;
 	try {
 		const r = await fetch("/api/calendar" + (calMeeting ? "?meeting=" + calMeeting : ""));
 		if (!r.ok) throw new Error((await r.text()).trim());
 		d = await r.json();
-	} catch (e) { $("calerr").textContent = e.message; return; }
+	} catch (e) { if (seq === calSeq) $("calerr").textContent = e.message; return; }
+	if (seq !== calSeq) return;
 	const w = d.weekend; calData = w; calMeeting = w.meeting.key; notifyOK = d.notifications !== false;
 	$("calname").textContent = (w.meeting.name || "").replace("Grand Prix", "GP");
 	renderCalNext(w);
