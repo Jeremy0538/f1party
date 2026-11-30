@@ -82,6 +82,21 @@ Known gap: sync during a real live session has not been tested yet (only replays
 
 ### Branches
 
-- Work on the dev branch, never commit straight to master: every push to master publishes a release. Merge dev into master only when the user asks for a release.
+Three levels, each one a step closer to your friends:
+
+1. Your own branch, named after you (for example `jeremy`, `stan`). Every change starts here. Push it as often as
+   you like; nothing is built from it.
+2. `dev`: shared by everyone. Merge your branch into dev only when it builds, `go vet` and the tests pass (and
+   the integration tests against `wrangler dev` when the relay changed). Every push to dev publishes a test
+   build (pre-release). Always `git fetch` and merge the newest dev first: other people push to it too.
+3. `master`: every push publishes a release to everyone. Merge dev into master only after the change has been
+   tried in a test build from dev and works there, and only with the repo owner's go-ahead. Never commit
+   straight to master.
+
+- Never push to someone else's own branch. An agent works on the branch of the person it works for.
+- Pull requests (dev into master, or your branch into dev) get a review from CodeRabbit. Check each of its
+  points against the code, fix the real ones on your branch, and answer it in the pull request.
+- The relay is deployed separately (see Releases and deploy). Deploy only what is on dev, and only after its
+  tests pass against `wrangler dev`.
 
 - Per platform (Linux, Windows, cloud): read PLATFORMS.md first; PARITY.md says what works where.
