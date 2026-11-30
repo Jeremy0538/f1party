@@ -21,6 +21,8 @@ func TestTeamKeyAfterKick(t *testing.T) {
 	dirA, dirB, dirC, dirD := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	as := func(dir, name string) {
 		t.Setenv("XDG_CONFIG_HOME", dir)
+		t.Setenv("APPDATA", dir)
+		t.Setenv("HOME", dir)
 		updateConfig(func(c *config) { c.Name = name })
 		peopleNow.mu.Lock()
 		peopleNow.people, peopleNow.teams = nil, nil

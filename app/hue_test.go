@@ -32,6 +32,8 @@ func TestHueSettings(t *testing.T) {
 	d := t.TempDir()
 	t.Setenv("APPDATA", d)
 	t.Setenv("XDG_CONFIG_HOME", d)
+	t.Setenv("APPDATA", d)
+	t.Setenv("HOME", d)
 	s := loadHue()
 	if s.Enabled || !s.ShowYellow || !s.ShowSafetyCar || !s.ShowRed || !s.ShowChequered || !s.VscPulse {
 		t.Fatal(s)
@@ -85,6 +87,8 @@ func TestHuePairWait(t *testing.T) {
 	d := t.TempDir()
 	t.Setenv("APPDATA", d)
 	t.Setenv("XDG_CONFIG_HOME", d)
+	t.Setenv("APPDATA", d)
+	t.Setenv("HOME", d)
 	var attempts atomic.Int32
 	var succeed atomic.Bool
 	called := make(chan struct{}, 10)

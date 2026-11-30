@@ -43,6 +43,9 @@ jobs:
         run: |
           if [[ "${{ github.event_name }}" == workflow_dispatch ]]; then
             target="${{ inputs.target }}"; action="${{ inputs.action }}"
+            if [[ "$target" == live && "$GITHUB_REF" != refs/heads/master ]]; then
+              echo "The live relay is deployed or rolled back only from master."; exit 1
+            fi
           elif [[ "$GITHUB_REF" == refs/heads/master ]]; then
             target=live; action=deploy
           else
