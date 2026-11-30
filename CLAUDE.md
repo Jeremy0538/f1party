@@ -89,7 +89,8 @@ Known gap: sync during a real live session has not been tested yet (only replays
   -> Run workflow -> rollback (test or live), which puts the previous version back.
 - It needs the repository secrets CLOUDFLARE_API_TOKEN (a token from the "Edit Cloudflare Workers" template,
   limited to this account and the zone jeremyklootwijk.nl) and CLOUDFLARE_ACCOUNT_ID. Locally, test against
-  `wrangler dev` (add `--env test` for the test relay and `--var SKIP_WEBHOOK_CHECK:1` so tests can make teams).
+  `wrangler dev` (add `--env test` for the test relay, and `--var SKIP_WEBHOOK_CHECK:1 --var SKIP_LIMITS:1` so tests
+  can make teams; never set those two on a deployed relay).
 
 ### Branches
 

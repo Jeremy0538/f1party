@@ -24,6 +24,17 @@ type TeamRef struct {
 	Name string `json:"name,omitempty"`
 }
 
+// teams: this relay's team list (live, or the test relay's own: a test build never sends the live team keys).
+func (c *config) teams() *[]TeamRef {
+	if onTestRelay() {
+		return &c.TeamsTest
+	}
+	return &c.Teams
+}
+
+// cfgTeams: this relay's teams from the saved config.
+func cfgTeams() *[]TeamRef { c := loadConfig(); return c.teams() }
+
 // teamID: the team's id is part of its key (f1p_<id8><secret24>).
 func teamID(key string) string {
 	if len(key) < len(groupKeyPrefix)+8 {
@@ -175,12 +186,16 @@ func pokePeople() {
 func presenceSecret() string {
 	var s string
 	updateConfig(func(c *config) {
-		if len(c.Secret) < 20 {
+		sec := &c.Secret
+		if onTestRelay() {
+			sec = &c.SecretTest // the live secret never goes to the test relay
+		}
+		if len(*sec) < 20 {
 			var b [18]byte
 			_, _ = cryptorand.Read(b[:])
-			c.Secret = hex.EncodeToString(b[:])
+			*sec = hex.EncodeToString(b[:])
 		}
-		s = c.Secret
+		s = *sec
 	})
 	return s
 }
@@ -202,7 +217,7 @@ func migrateTeams() {
 	updateConfig(func(c *config) {
 		if isGroupKey(c.Webhook) {
 			if !slices.ContainsFunc(c.Teams, func(t TeamRef) bool { return t.Key == c.Webhook }) {
-				c.Teams = append(c.Teams, TeamRef{Key: c.Webhook, Name: c.TeamName})
+				c.Teams = append(c.Teams, TeamRef{Key: c.Webhook, Name: c.TeamName}) // old setting: a live team
 			}
 			c.Webhook, c.TeamName = "", ""
 		}
@@ -211,19 +226,19 @@ func migrateTeams() {
 
 func addTeam(key, name string) {
 	updateConfig(func(c *config) {
-		for i := range c.Teams {
-			if c.Teams[i].Key == key {
-				c.Teams[i].Name = name
+		for i := range *c.teams() {
+			if (*c.teams())[i].Key == key {
+				(*c.teams())[i].Name = name
 				return
 			}
 		}
-		c.Teams = append(c.Teams, TeamRef{Key: key, Name: name})
+		*c.teams() = append(*c.teams(), TeamRef{Key: key, Name: name})
 	})
 	pokePeople()
 }
 
 func teamKeyByID(id string) string {
-	for _, t := range loadConfig().Teams {
+	for _, t := range *cfgTeams() {
 		if teamID(t.Key) == id {
 			return t.Key
 		}
@@ -278,7 +293,7 @@ func (p *Party) checkPeople() {
 	for _, f := range c.Friends {
 		friends = append(friends, f.ID)
 	}
-	for _, t := range c.Teams {
+	for _, t := range *c.teams() {
 		teams = append(teams, t.Key)
 	}
 	plans := []map[string]any{} // never null: an empty list cancels plans on the relay
@@ -323,16 +338,13 @@ func (p *Party) checkPeople() {
 	}
 	// names the relay knows (renamed teams) and keys that stopped working
 	updateConfig(func(c *config) {
-		// the test relay doesn't know the live relay's teams: keep them for when this app is back on the live one
-		if !onTestRelay() {
-			c.Teams = slices.DeleteFunc(c.Teams, func(t TeamRef) bool { return slices.Contains(r.Lost, t.Key) })
-		}
-		for i := range c.Teams {
+		*c.teams() = slices.DeleteFunc(*c.teams(), func(t TeamRef) bool { return slices.Contains(r.Lost, t.Key) })
+		for i := range *c.teams() {
 			for _, ti := range r.Teams {
-				if ti.ID == teamID(c.Teams[i].Key) {
-					c.Teams[i].Name = ti.Name
-					if ti.Key != "" && ti.Key != c.Teams[i].Key && teamID(ti.Key) == ti.ID {
-						c.Teams[i].Key = ti.Key // someone was removed from the team: it has a new key
+				if ti.ID == teamID((*c.teams())[i].Key) {
+					(*c.teams())[i].Name = ti.Name
+					if ti.Key != "" && ti.Key != (*c.teams())[i].Key && teamID(ti.Key) == ti.ID {
+						(*c.teams())[i].Key = ti.Key // someone was removed from the team: it has a new key
 					}
 				}
 			}
@@ -460,7 +472,7 @@ func peopleView() PeopleView {
 		}
 		v.Friends = append(v.Friends, fv)
 	}
-	for _, t := range c.Teams {
+	for _, t := range *c.teams() {
 		tv := TeamView{TeamInfo: TeamInfo{ID: teamID(t.Key), Name: t.Name, Members: 1}, People: []Person{}}
 		for _, ti := range peopleNow.teams {
 			if ti.ID == tv.ID {
@@ -643,7 +655,7 @@ func leaveTeam(id string) error {
 		return err // not reached: the key stays, so leaving can be tried again
 	}
 	updateConfig(func(c *config) {
-		c.Teams = slices.DeleteFunc(c.Teams, func(t TeamRef) bool { return t.Key == key })
+		*c.teams() = slices.DeleteFunc(*c.teams(), func(t TeamRef) bool { return t.Key == key })
 	})
 	return nil
 }
@@ -704,7 +716,7 @@ func defaultTargets() inviteTargets {
 		return *c.InviteTo
 	}
 	var t inviteTargets
-	for _, tr := range c.Teams {
+	for _, tr := range *c.teams() {
 		t.Teams = append(t.Teams, teamID(tr.Key))
 	}
 	t.Own = validWebhook(c.Webhook)
@@ -715,7 +727,7 @@ func defaultTargets() inviteTargets {
 func discordDests() []string {
 	c := loadConfig()
 	var d []string
-	for _, t := range c.Teams {
+	for _, t := range *c.teams() {
 		d = append(d, t.Key)
 	}
 	if validWebhook(c.Webhook) {

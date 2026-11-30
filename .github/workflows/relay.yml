@@ -76,9 +76,11 @@ jobs:
         working-directory: relay
         run: npx tsc --noEmit -p .
       - name: Integration tests against a local relay (the code that will be deployed, as that relay)
+        env:
+          TARGET: ${{ needs.target.outputs.env }}
         run: |
-          if [[ "${{ needs.target.outputs.env }}" == test ]]; then args=(--env test); rp=f1party-test; else args=(); rp=f1party; fi
-          (cd relay && npx wrangler dev "${args[@]}" --port 8787 --local --var SKIP_WEBHOOK_CHECK:1 > ../wrangler.log 2>&1 &)
+          if [[ "$TARGET" == test ]]; then args=(--env test); rp=f1party-test; else args=(); rp=f1party; fi
+          (cd relay && npx wrangler dev "${args[@]}" --port 8787 --local --var SKIP_WEBHOOK_CHECK:1 --var SKIP_LIMITS:1 > ../wrangler.log 2>&1 &)
           for i in $(seq 1 60); do curl -fs "http://localhost:8787/$rp/health" >/dev/null && break; sleep 1; done
           curl -fs "http://localhost:8787/$rp/health" >/dev/null || { cat wrangler.log; exit 1; }
           cd app
@@ -104,11 +106,14 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TARGET: ${{ needs.target.outputs.env }}
         run: |
-          if [[ "${{ needs.target.outputs.env }}" == test ]]; then npx wrangler deploy --env test; else npx wrangler deploy; fi
+          if [[ "$TARGET" == test ]]; then npx wrangler deploy --env test; else npx wrangler deploy; fi
       - name: Health check
+        env:
+          TARGET: ${{ needs.target.outputs.env }}
         run: |
-          rp=f1party; [[ "${{ needs.target.outputs.env }}" == test ]] && rp=f1party-test
+          rp=f1party; [[ "$TARGET" == test ]] && rp=f1party-test
           for i in 1 2 3 4 5 6; do curl -fs "https://jeremyklootwijk.nl/$rp/health" && exit 0; sleep 5; done
           echo "The relay doesn't answer after the deploy: roll it back (Actions -> Relay -> Run workflow -> rollback)"; exit 1
 
@@ -131,6 +136,8 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ACTOR: ${{ github.actor }}
+          TARGET: ${{ needs.target.outputs.env }}
         run: |
-          msg="Rolled back from GitHub by ${{ github.actor }}"
-          if [[ "${{ needs.target.outputs.env }}" == test ]]; then npx wrangler rollback --env test --message "$msg" -y; else npx wrangler rollback --message "$msg" -y; fi
+          msg="Rolled back from GitHub by $ACTOR"
+          if [[ "$TARGET" == test ]]; then npx wrangler rollback --env test --message "$msg" -y; else npx wrangler rollback --message "$msg" -y; fi

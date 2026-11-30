@@ -54,7 +54,7 @@ func TestPics(t *testing.T) {
 	if err := createTeam("Logo Team", "https://discord.com/api/webhooks/1/testtesttest"); err != nil {
 		t.Fatal("create team:", err)
 	}
-	id := teamID(loadConfig().Teams[0].Key)
+	id := teamID((*cfgTeams())[0].Key)
 	if err := setTeamLogo(id, png); err != nil {
 		t.Fatal("team logo:", err)
 	}

@@ -31,6 +31,7 @@ import { DurableObject } from "cloudflare:workers";
 export interface Env {
 	ROOMS: DurableObjectNamespace<Room>;
 	SKIP_WEBHOOK_CHECK?: string; // local tests only (wrangler dev --var SKIP_WEBHOOK_CHECK:1), never set live
+	SKIP_LIMITS?: string; // local tests only (--var SKIP_LIMITS:1): no cap on new teams per day; never set live
 	PREFIX?: string; // the path this relay answers on: "/f1party" (live, the default) or "/f1party-test" (test relay)
 }
 
@@ -418,7 +419,7 @@ export class Room extends DurableObject<Env> {
 
 		if (cmd.op === "teamCreate") { // 1.3.0 apps send no id: such a team has no owner (nobody can rename it)
 			if (cmd.uid) { const d = await auth(); if (d) return d; }
-			if (!this.env.SKIP_WEBHOOK_CHECK && (!(await cap("teams:" + (cmd.ip || "?"), 3, 86400_000)) || !(await cap("teams", 10, 86400_000))))
+			if (!this.env.SKIP_LIMITS && (!(await cap("teams:" + (cmd.ip || "?"), 3, 86400_000)) || !(await cap("teams", 10, 86400_000))))
 				return err("Too many new teams today, try again tomorrow", 429);
 			const id = random(8);
 			const key = `f1p_${id}${random(24)}`;

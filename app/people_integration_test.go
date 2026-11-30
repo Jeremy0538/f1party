@@ -35,8 +35,8 @@ func TestPeopleFlow(t *testing.T) {
 	if err := createTeam("Pit Wall", "https://discord.com/api/webhooks/1/testtesttest"); err != nil {
 		t.Fatal("create team:", err)
 	}
-	if c := loadConfig(); len(c.Teams) != 1 || c.Teams[0].Name != "Pit Wall" {
-		t.Fatalf("team not saved: %+v", c.Teams)
+	if c := loadConfig(); len(*c.teams()) != 1 || (*c.teams())[0].Name != "Pit Wall" {
+		t.Fatalf("team not saved: %+v", *c.teams())
 	}
 	link, err := newFriendLink()
 	if err != nil || friendLinkToken(link) == "" { // /f1party/friend/… (live) or /f1party-test/friend/… (test relay)
@@ -104,10 +104,10 @@ func TestPeopleFlow(t *testing.T) {
 		t.Fatal("rename:", err)
 	}
 	as(dirB, "Bram")
-	if err := leaveTeam(teamID(loadConfig().Teams[0].Key)); err != nil {
+	if err := leaveTeam(teamID((*cfgTeams())[0].Key)); err != nil {
 		t.Fatal("leave:", err)
 	}
-	if len(loadConfig().Teams) != 0 {
+	if len((*cfgTeams())) != 0 {
 		t.Fatal("B still has the team")
 	}
 	as(dirA, "Anna")

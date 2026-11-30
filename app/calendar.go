@@ -933,6 +933,7 @@ func (p *Party) runPlans() {
 		c := loadConfig()
 		checkNotifications(c)
 		if len(c.Plans) == 0 {
+			offerPlan(nil)
 			continue
 		}
 		now := time.Now()
@@ -1007,6 +1008,9 @@ type PlanReady struct {
 
 func offerPlan(pl *plan) {
 	planOffer.Lock()
+	if pl != nil && !slices.ContainsFunc(loadConfig().Plans, func(x plan) bool { return x.ID == pl.ID && x.At == pl.At }) {
+		pl = nil // answered (or moved) since the scheduler read it: nothing to ask
+	}
 	old := planOffer.pl
 	planOffer.pl = pl
 	planOffer.Unlock()
@@ -1040,12 +1044,20 @@ func planReady() *PlanReady {
 
 // AnswerPlan: Open starts the planned party (as it used to at its time), Not now leaves it. Either way the
 // plan is done.
-func (p *Party) AnswerPlan(id string, open bool) error {
+func (p *Party) AnswerPlan(id string, at int64, open bool) error {
+	// only the question that is open now, for the time it was asked about (a plan moved to another time
+	// since is asked about again at its new time)
+	planOffer.Lock()
+	cur := planOffer.pl
+	if cur == nil || cur.ID != id || cur.At != at {
+		planOffer.Unlock()
+		return errors.New("that planned party isn't waiting for an answer anymore")
+	}
 	var pl *plan
 	updateConfig(func(c *config) {
 		var keep []plan
 		for _, x := range c.Plans {
-			if x.ID == id {
+			if x.ID == id && x.At == at {
 				x := x
 				pl = &x
 				continue
@@ -1054,10 +1066,7 @@ func (p *Party) AnswerPlan(id string, open bool) error {
 		}
 		c.Plans = keep
 	})
-	planOffer.Lock()
-	if planOffer.pl != nil && planOffer.pl.ID == id {
-		planOffer.pl = nil
-	}
+	planOffer.pl = nil
 	planOffer.Unlock()
 	if pl == nil {
 		return errors.New("that planned party isn't there anymore")
@@ -1133,6 +1142,7 @@ func (p *Party) startPlan(pl plan, c config) {
 		p.Start("host", pl.Code, name)
 	}
 	gen := sessionEnds.Load()
+	openSeq := planOpenSeq.Add(1) // a later planned party that opens makes this one stop
 	p.SetNote("Your planned party: " + pl.Title)
 	if len(discordDests()) > 0 {
 		what := pl.Title
@@ -1167,7 +1177,7 @@ func (p *Party) startPlan(pl plan, c config) {
 			contentTitles.Store(id, pl.Title)
 		}
 		// ended or left meanwhile (also while the replay was looked up): don't open it after all
-		if st := p.Snapshot(); sessionEnds.Load() != gen || st.Mode != "host" || st.Code != pl.Code {
+		if st := p.Snapshot(); sessionEnds.Load() != gen || planOpenSeq.Load() != openSeq || st.Mode != "host" || st.Code != pl.Code {
 			return
 		}
 		if switching {
@@ -1186,3 +1196,6 @@ func (p *Party) startPlan(pl plan, c config) {
 
 // sessionEnds counts "End session" / closing F1: a planned party still waiting for its stream stops then.
 var sessionEnds atomic.Int64
+
+// planOpenSeq numbers planned-party openings: one still waiting for its stream stops when a later one starts.
+var planOpenSeq atomic.Int64

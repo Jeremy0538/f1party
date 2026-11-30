@@ -218,13 +218,13 @@ func checkDiscord(ctx context.Context) checkResult {
 	}
 	c := loadConfig()
 	own := validWebhook(c.Webhook)
-	if !own && len(c.Teams) == 0 {
+	if !own && len(*c.teams()) == 0 {
 		r.State, r.Detail = "off", "No channel or team set up (optional)"
 		return r
 	}
 	parts := []string{}
-	if len(c.Teams) > 0 {
-		parts = append(parts, fmt.Sprintf("%d team(s): their channels are checked when something is sent", len(c.Teams)))
+	if len(*c.teams()) > 0 {
+		parts = append(parts, fmt.Sprintf("%d team(s): their channels are checked when something is sent", len(*c.teams())))
 	}
 	if own {
 		req, _ := http.NewRequestWithContext(ctx, "GET", c.Webhook, nil) // reading a webhook sends nothing

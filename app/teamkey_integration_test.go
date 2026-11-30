@@ -32,7 +32,7 @@ func TestTeamKeyAfterKick(t *testing.T) {
 	if err := createTeam("Kick Test", "https://discord.com/api/webhooks/1/testtesttest"); err != nil {
 		t.Fatal("create team:", err)
 	}
-	oldKey := loadConfig().Teams[0].Key
+	oldKey := (*cfgTeams())[0].Key
 	tid := teamID(oldKey)
 	p.checkPeople()
 	for _, x := range []struct{ dir, name string }{{dirB, "Bram"}, {dirC, "Cas"}} {
@@ -51,7 +51,7 @@ func TestTeamKeyAfterKick(t *testing.T) {
 		t.Fatal("kick:", err)
 	}
 	p.checkPeople()
-	newKey := loadConfig().Teams[0].Key
+	newKey := (*cfgTeams())[0].Key
 	if newKey == oldKey || teamID(newKey) != tid {
 		t.Fatalf("owner didn't get a new key: %q (old %q)", newKey, oldKey)
 	}
@@ -59,16 +59,15 @@ func TestTeamKeyAfterKick(t *testing.T) {
 	// B, still in the team with the old key, gets the new one
 	as(dirB, "Bram")
 	p.checkPeople()
-	if c := loadConfig(); len(c.Teams) != 1 || c.Teams[0].Key != newKey {
-		t.Fatalf("B didn't get the new key: %+v", c.Teams)
+	if c := loadConfig(); len(*c.teams()) != 1 || (*c.teams())[0].Key != newKey {
+		t.Fatalf("B didn't get the new key: %+v", *c.teams())
 	}
 
-	// C (removed) loses the team and can't make a team link with the old key. (On the test relay the app
-	// keeps teams it can't use there, so it doesn't lose the live relay's: only the relay's refusal counts.)
+	// C (removed) loses the team and can't make a team link with the old key
 	as(dirC, "Cas")
 	p.checkPeople()
-	if c := loadConfig(); len(c.Teams) != 0 && !onTestRelay() {
-		t.Fatalf("C still has the team: %+v", c.Teams)
+	if c := loadConfig(); len(*c.teams()) != 0 {
+		t.Fatalf("C still has the team: %+v", *c.teams())
 	}
 	var out struct{ URL string }
 	if err := relayJSON("/group/invite", map[string]string{"key": oldKey}, &out); err == nil {
@@ -77,10 +76,10 @@ func TestTeamKeyAfterKick(t *testing.T) {
 
 	// D, a new identity with the old key, doesn't get in
 	as(dirD, "Dirk")
-	updateConfig(func(c *config) { c.Teams = []TeamRef{{Key: oldKey, Name: "Kick Test"}} })
+	updateConfig(func(c *config) { *c.teams() = []TeamRef{{Key: oldKey, Name: "Kick Test"}} })
 	p.checkPeople()
-	if c := loadConfig(); len(c.Teams) != 0 && !onTestRelay() {
-		t.Fatalf("a new identity with the old key kept the team: %+v", c.Teams)
+	if c := loadConfig(); len(*c.teams()) != 0 {
+		t.Fatalf("a new identity with the old key kept the team: %+v", *c.teams())
 	}
 	if err := relayJSON("/group/invite", map[string]string{"key": oldKey}, &out); err == nil {
 		t.Fatal("a new identity can make team links with the old key")

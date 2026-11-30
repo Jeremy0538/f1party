@@ -303,10 +303,11 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 	mux.HandleFunc("POST /api/plan/answer", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			ID   string `json:"id"`
+			At   int64  `json:"at"` // the time the question was about
 			Open bool   `json:"open"`
 		}
 		json.NewDecoder(r.Body).Decode(&in)
-		replyErr(w, party.AnswerPlan(in.ID, in.Open))
+		replyErr(w, party.AnswerPlan(in.ID, in.At, in.Open))
 	})
 	// The setup guide or the what's new window was shown: not again (until the next version).
 	mux.HandleFunc("POST /api/welcome/done", func(w http.ResponseWriter, r *http.Request) {
@@ -933,6 +934,9 @@ type config struct {
 	TeamName       string         `json:"teamName,omitempty"`     // (1.3.0) name of the team key kept in Webhook
 	Teams          []TeamRef      `json:"teams,omitempty"`        // teams this app is in
 	Secret         string         `json:"secret,omitempty"`       // proves to the relay that MemberID is ours
+	// The test relay (test builds) gets its own secret and its own teams: the live ones never go there.
+	TeamsTest  []TeamRef `json:"teamsTest,omitempty"`
+	SecretTest string    `json:"secretTest,omitempty"`
 	InviteTo       *inviteTargets `json:"inviteTo,omitempty"`     // last Invite choice
 	DiscordAppID   string         `json:"discordAppId,omitempty"` // Discord application for Rich Presence (overrides the built-in one)
 	Last           *lastParty     `json:"last,omitempty"`
