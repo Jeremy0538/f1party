@@ -206,7 +206,7 @@ func main() {
 			}
 			return false
 		},
-		OnShutdown: func(context.Context) { stopTray(); taskbarRestore() },
+		OnShutdown: func(context.Context) { party.Quit(); stopTray(); taskbarRestore() },
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "nl.jeremyklootwijk.f1party",
 			OnSecondInstanceLaunch: func(d options.SecondInstanceData) { // already running: bring it to the front

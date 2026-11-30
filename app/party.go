@@ -127,7 +127,7 @@ type Party struct {
 	setupBusy  bool      // the Open button is starting MultiViewer and opening a setup: the guest loop waits
 	setupDone  string    // content id the Open button opened a setup for: the guest loop doesn't open it again
 	forceSync  bool      // guest: correct the drift now, whatever its size
-	guestDone  chan struct{} // closed when the last guest loop has put MultiViewer's target latency back
+	loopDone   chan struct{} // closed when the last host or guest loop has stopped (a guest's: target latency put back)
 
 	id          string  // this app's member id
 	countdownAt float64 // host: relay ms at which "Start together" plays
@@ -365,6 +365,24 @@ func (p *Party) Leave() {
 	p.mu.Unlock()
 }
 
+// Quit: the app is closing. The party loops stop (the party itself is kept for the next start) and a guest
+// gets the time to put MultiViewer's target latency back (at most 3 s).
+func (p *Party) Quit() {
+	p.mu.Lock()
+	if p.cancel != nil {
+		p.cancel()
+		p.cancel = nil
+	}
+	done := p.loopDone
+	p.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
 // ---------------------------------------------------------------- relay connection
 
 func (p *Party) connLoop(ctx context.Context, mode, code, name string) {
@@ -581,7 +599,26 @@ func (p *Party) relayNow() (float64, bool) {
 
 // ---------------------------------------------------------------- host
 
+// afterLastLoop: a new host or guest loop waits until the previous one has stopped (it may be in the middle of
+// a MultiViewer call when its party is left), at most 8 s. Close the returned channel when this loop stops.
+func (p *Party) afterLastLoop() chan struct{} {
+	done := make(chan struct{})
+	p.mu.Lock()
+	prev := p.loopDone
+	p.loopDone = done
+	p.mu.Unlock()
+	if prev != nil {
+		select {
+		case <-prev:
+		case <-time.After(8 * time.Second):
+		}
+	}
+	return done
+}
+
 func (p *Party) hostLoop(ctx context.Context) {
+	done := p.afterLastLoop()
+	defer close(done)
 	var lastSent FeedState
 	var lastSentAt time.Time
 	var sessionType string
@@ -599,6 +636,7 @@ func (p *Party) hostLoop(ctx context.Context) {
 		}
 		ps, err := players()
 		at, clockOK := p.relayNow()
+		atLocal := nowMs() // the same moment on this computer's clock (for the live track time)
 		if err != nil {
 			p.set(func(s *Status) { s.MVOnline = false; s.Feed = nil; s.Status = err.Error() })
 			// MultiViewer isn't running (yet): the guests still hear about the plans and proposals. The last
@@ -651,9 +689,9 @@ func (p *Party) hostLoop(ctx context.Context) {
 			tm, _ := feed.Time()
 			fs = FeedState{T: "state", ContentID: feed.StreamData.ContentID, Title: feed.StreamData.Title,
 				Live: feed.State != nil && feed.State.Live, Paused: feed.State != nil && feed.State.Paused, Time: tm, At: at,
-				SessionType: sessionType}
+				SessionType: sessionType, NewHost: fs.NewHost, Ended: fs.Ended}
 			if fs.Live {
-				if track, ok := trackNow(); ok {
+				if track, ok := trackAt(atLocal); ok {
 					fs.Track = track
 				}
 			}
@@ -745,7 +783,6 @@ func (p *Party) hostLoop(ctx context.Context) {
 const (
 	tolerance   = 0.30 // seconds of drift we accept before correcting (replays)
 	liveTol     = 0.50 // live: seconds of drift we accept before correcting
-	liveAhead   = 0.60 // live without track time: pause when this far ahead of the host
 	seekSettle  = 2500 * time.Millisecond
 	createRetry = 8 * time.Second
 )
@@ -757,7 +794,6 @@ func (p *Party) guestLoop(ctx context.Context) {
 		pendingSync  bool
 		measureLead  bool
 		creatingAt   time.Time
-		resumeAt     time.Time
 		lastReport   time.Time
 		setupFor     string    // content id the chosen setup was opened (or tried) for
 		pluginUntil  time.Time // the Stream Deck plugin is opening the host's session until then
@@ -790,18 +826,9 @@ func (p *Party) guestLoop(ctx context.Context) {
 		latencyCap  time.Time // give up waiting for it then
 		syncLater   bool      // a Sync to host came while it was still moving: done once it is there
 	)
-	// the previous guest loop puts its target latency back first, so this one doesn't take that as the original
-	done := make(chan struct{})
-	p.mu.Lock()
-	prev := p.guestDone
-	p.guestDone = done
-	p.mu.Unlock()
-	if prev != nil {
-		select {
-		case <-prev:
-		case <-time.After(5 * time.Second):
-		}
-	}
+	// the previous loop finishes first (a guest's puts its target latency back, so this one doesn't take
+	// that as the original)
+	done := p.afterLastLoop()
 	defer func() {
 		if origLatency > 0 {
 			if cur, err := mvTargetLatency(); err == nil && cur != origLatency {
@@ -907,11 +934,11 @@ func (p *Party) guestLoop(ctx context.Context) {
 
 		p.mu.Lock()
 		host, hostWhen, online, connected, setup := p.host, p.hostWhen, p.st.HostOnline, p.st.Connected, p.setup
-		force := p.forceSync
-		p.forceSync = false
+		force := p.forceSync // cleared once this tick gets to the sync itself (kept while not connected or loading)
 		p.mu.Unlock()
 		setup = effectiveSetup(setup)
 		now, clockOK := p.relayNow()
+		nowLocal := nowMs() // the same moment on this computer's clock (for the live track time)
 		switch {
 		case !connected:
 			status = "Connecting to the party…"
@@ -1076,7 +1103,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 		// skip is only yours (Sync to host brings you back).
 		acted := false
 		if auto && prevFeed == feed.ID && !prevAt.IsZero() && time.Since(prevAt) < 1500*time.Millisecond && time.Now().After(settleUntil) &&
-			time.Since(mirroredAt) > 1500*time.Millisecond && host.CountdownAt == 0 && resumeAt.IsZero() {
+			time.Since(mirroredAt) > 1500*time.Millisecond && host.CountdownAt == 0 {
 			expected := prevLocal
 			if !prevPaused {
 				expected += time.Since(prevAt).Seconds()
@@ -1141,6 +1168,11 @@ func (p *Party) guestLoop(ctx context.Context) {
 		}
 		p.set(func(s *Status) { s.Countdown = 0 })
 		host = &h
+		if force {
+			p.mu.Lock()
+			p.forceSync = false
+			p.mu.Unlock()
+		}
 
 		target := host.Time
 		if !host.Paused {
@@ -1150,7 +1182,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 		// Live: player positions differ per computer, so compare the real-world time on screen instead.
 		liveTrack := false
 		if host.Live && host.Track > 0 {
-			if own, ok := trackNow(); ok {
+			if own, ok := trackAt(nowLocal); ok {
 				hostTrack := host.Track
 				if !host.Paused {
 					hostTrack += now - host.At
@@ -1186,7 +1218,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 		}
 		// mirror pause / play (not while a live hold is pausing us on purpose)
 		// (auto-sync off: only "Sync to host" does it)
-		if (auto || force) && resumeAt.IsZero() && feed.State.Paused != host.Paused {
+		if (auto || force) && feed.State.Paused != host.Paused {
 			pauseAll(ps, host.ContentID, host.Paused)
 			mirroredAt, prevPaused = time.Now(), host.Paused
 		}
@@ -1253,7 +1285,6 @@ func (p *Party) guestLoop(ctx context.Context) {
 			if !host.Paused {
 				seekTo += lead
 			}
-			resumeAt = time.Time{}
 			if err := playerSeek(feed.ID, math.Max(0, seekTo)); err != nil {
 				status = "Seek failed: " + err.Error()
 			} else {
@@ -1276,24 +1307,9 @@ func (p *Party) guestLoop(ctx context.Context) {
 		case live && liveTrack:
 			status = "In sync (live)"
 		case live:
-			// live without timing data: wait out a lead by pausing; a lag can't be measured exactly
-			switch {
-			case !resumeAt.IsZero() && time.Now().Before(resumeAt):
-				status = "Waiting for the host…"
-			case !resumeAt.IsZero():
-				resumeAt = time.Time{}
-				_ = playerPause(feed.ID, false)
-				settleUntil, pendingSync, mirroredAt = time.Now().Add(seekSettle), true, time.Now()
-				status = "Syncing…"
-			case auto && d > liveAhead && !host.Paused:
-				_ = playerPause(feed.ID, true)
-				resumeAt, mirroredAt = time.Now().Add(time.Duration(d*float64(time.Second))), time.Now()
-				status = fmt.Sprintf("Ahead of the host by %.1f s, waiting", d)
-			case d < -2:
-				status = fmt.Sprintf("Behind the host by %.1f s (live can't skip ahead)", -d)
-			default:
-				status = "In sync (live)"
-			}
+			// live without timing data: player positions differ per computer, so the gap can't be measured;
+			// pausing on them would hold a guest back who shows the same moment as the host
+			status = "Live: the gap to the host can't be measured (no live timing)"
 		case !auto && math.Abs(d) > tolerance:
 			status = fmt.Sprintf("%.1f s off the host · auto-sync is off", math.Abs(d))
 		case math.Abs(d) > tolerance:
