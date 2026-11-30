@@ -71,3 +71,14 @@ func TestTestRelayOwnSecretAndTeams(t *testing.T) {
 		t.Fatal("the live secret changed")
 	}
 }
+
+// A fresh config notifies for no session at all: notifications are something you turn on yourself.
+func TestNoNotificationsByDefault(t *testing.T) {
+	testConfig(t)
+	c := loadConfig()
+	for _, s := range []CalSession{{Key: 1, Type: "Race", Name: "Race"}, {Key: 2, Type: "Qualifying", Name: "Qualifying"}, {Key: 3, Type: "Practice", Name: "Practice 1"}} {
+		if notifies(c, s) {
+			t.Fatalf("a fresh config notifies for %s", s.Name)
+		}
+	}
+}

@@ -2650,7 +2650,14 @@ function bell(x) {
 	else { b.title = x.bell ? "Notifications for this session: on (click to turn off)" : "Get notifications for this session (at the moments under Before)"; b.setAttribute("aria-label", b.title); }
 	return b;
 }
-$("notifymode").onchange = async () => { await post("/api/calendar/notify", { mode: $("notifymode").value }); refreshCal(); };
+// Notifications for a whole kind of session only change by a real choice in this menu: not by scrolling over it
+// (WebKit changes a focused select on the wheel) or a change the page made itself.
+$("notifymode").addEventListener("wheel", (e) => e.preventDefault(), { passive: false });
+$("notifymode").onchange = async (e) => {
+	if (!e.isTrusted) return;
+	await post("/api/calendar/notify", { mode: $("notifymode").value });
+	refreshCal();
+};
 
 refreshMV(); refreshDiscord(); refreshSession();
 setInterval(refreshCal, 30000);
