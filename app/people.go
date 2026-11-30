@@ -88,6 +88,7 @@ type TeamInfo struct {
 	OwnerID string `json:"ownerId,omitempty"` // who the moderator is
 	Members int    `json:"members"`
 	Logo    string `json:"logo,omitempty"` // version of the team's logo
+	Key     string `json:"key,omitempty"`  // the team's current key (new after the owner removed someone)
 }
 
 // PartyInvite: someone invited this app to their party (in the app, not through Discord).
@@ -327,6 +328,9 @@ func (p *Party) checkPeople() {
 			for _, ti := range r.Teams {
 				if ti.ID == teamID(c.Teams[i].Key) {
 					c.Teams[i].Name = ti.Name
+					if ti.Key != "" && ti.Key != c.Teams[i].Key && teamID(ti.Key) == ti.ID {
+						c.Teams[i].Key = ti.Key // someone was removed from the team: it has a new key
+					}
 				}
 			}
 		}

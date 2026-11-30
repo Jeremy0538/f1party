@@ -491,7 +491,8 @@ export class Room extends DurableObject<Env> {
 						const u = await user(id);
 						if (u) person(id, u).teams.push(tid);
 					}
-					teamsOut.push({ id: tid, name: t.name, logo: t.logo, owner: t.owner === cmd.uid, ownerId: t.owner, members: members.length + 1 });
+					teamsOut.push({ id: tid, name: t.name, logo: t.logo, owner: t.owner === cmd.uid, ownerId: t.owner, members: members.length + 1,
+						key: t.banned?.[cmd.uid] === undefined ? t.key : undefined }); // the current key (new after someone was removed)
 				}
 				// friend requests: the ones to you (with who sent them), and which teammates you asked
 				const requests = [];
@@ -563,6 +564,10 @@ export class Room extends DurableObject<Env> {
 				if (!/^[0-9a-f]{12}$/.test(cmd.member) || cmd.member === cmd.uid) return err("Bad request");
 				if (t.members) delete t.members[cmd.member];
 				(t.banned ||= {})[cmd.member] = now;
+				// a new team key: the removed one keeps the old key, which then only lets members who stay pick up
+				// the new one at their next check-in (no new team links, no Discord posts with it)
+				t.oldKeys = [t.key, ...(t.oldKeys || [])].slice(0, 5);
+				t.key = `f1p_${cmd.team}${random(24)}`;
 				await st.put("team:" + cmd.team, t);
 				await inbox(cmd.member, { type: "kicked", team: t.name, name: m.name });
 				this.poke(await teamPeople(cmd.team, cmd.uid));
@@ -720,8 +725,8 @@ function sameKey(a: string, b: string): boolean {
 	return diff === 0;
 }
 
-type Team = { id: string; name: string; webhook: string; key: string };
-type TeamRec = { name: string; webhook: string; key: string; created: number; owner?: string; members?: Record<string, number>; banned?: Record<string, number>; logo?: string };
+type Team = { id: string; name: string; webhook: string; key: string; oldKeys?: string[] };
+type TeamRec = { name: string; webhook: string; key: string; oldKeys?: string[]; created: number; owner?: string; members?: Record<string, number>; banned?: Record<string, number>; logo?: string };
 type PlanIn = { id: string; title: string; at: number; code: string; replay: boolean; session: number };
 type PlanRec = PlanIn & { rsvp: Record<string, { a: string; name: string }> };
 type User = { secret: string; name: string; status?: any; seen: number; friends: string[]; teams: string[]; pic?: string };
@@ -761,12 +766,16 @@ async function teamById(env: Env, id: string): Promise<Team | null> {
 	return res.ok ? { id, ...((await res.json()) as Omit<Team, "id">) } : null;
 }
 
-async function teamByKey(env: Env, key: unknown): Promise<Team | null> {
+// teamByKey: the team this key belongs to. A key from before someone was removed from the team (the team got a
+// new key then) only counts with oldOK: the check-in, where a member who is still in the team gets the new key.
+async function teamByKey(env: Env, key: unknown, oldOK = false): Promise<Team | null> {
 	if (typeof key !== "string" || key.length > 200) return null;
 	const m = /^f1p_([A-Za-z0-9]{8})[A-Za-z0-9]{24}$/.exec(key);
 	if (!m) return null;
 	const t = await teamById(env, m[1]);
-	return t && sameKey(key, t.key) ? t : null;
+	if (!t) return null;
+	if (sameKey(key, t.key)) return t;
+	return oldOK && (t.oldKeys || []).some((k) => sameKey(key, k)) ? t : null;
 }
 
 const readJSON = async (req: Request): Promise<any> => { try { return await req.json(); } catch { return null; } };
@@ -791,7 +800,7 @@ async function people(req: Request, env: Env): Promise<Response> {
 	const keyOf = new Map<string, string>();
 	const lost: string[] = []; // keys that no longer work (team gone, or the owner removed you): the app drops them
 	for (const key of (Array.isArray(body.teams) ? body.teams : []).slice(0, 20)) {
-		const t = await teamByKey(env, key);
+		const t = await teamByKey(env, key, true);
 		if (t) { teams.push(t.id); keyOf.set(t.id, String(key)); } else lost.push(String(key));
 	}
 	const res = await groupCmd(env, { op: "presence", ...who(body), status: cleanStatus(body.status), friends, teams, plans: cleanPlans(body.plans) });
