@@ -829,6 +829,9 @@ func (p *Party) guestLoop(ctx context.Context) {
 		latencyCap  time.Time // give up waiting for it then
 		syncLater   bool      // a Sync to host came while it was still moving: done once it is there
 		loggedKind  string    // the status last written to the log (see report), and when
+		setupAt     time.Time // the chosen setup was opened (for setupFor): its streams may take a while
+		debugWait   time.Time // waiting since then for MultiViewer's debug port, to open the setup
+		debugFor    string    // the session that wait is for
 		loggedAt    time.Time
 	)
 	// the previous loop finishes first (a guest's puts its target latency back, so this one doesn't take
@@ -1058,22 +1061,49 @@ func (p *Party) guestLoop(ctx context.Context) {
 		if done != "" && done == host.ContentID {
 			setupFor = done
 		}
-		if feed == nil && !busy && setup != "" && setup != setupStreamDeck && setupFor != host.ContentID && mvDebugReady() {
-			// the chosen MultiViewer setup opens the host's session with all its windows (tried once)
-			setupFor = host.ContentID
-			status = "Opening your setup “" + resolveSetup(setup, host.SessionType) + "”…"
-			report()
-			if err := openChosenSetup(setup, host.ContentID, host.SessionType); err != nil {
-				log.Printf("setup %q: %v", setup, err)
-				status = "Setup didn't open (" + err.Error() + "), opening F1 Live"
-				report()
+		if feed == nil && !busy && setup != "" && setup != setupStreamDeck && setupFor != host.ContentID {
+			if debugFor != host.ContentID {
+				debugFor, debugWait = host.ContentID, time.Now()
 			}
-			creatingAt = time.Now() // give the setup's players time to appear before opening one ourselves
-			continue
+			if mvDebugReady() {
+				// the chosen MultiViewer setup opens the host's session with all its windows (tried once)
+				setupFor, setupAt = host.ContentID, time.Time{}
+				status = "Opening your setup “" + resolveSetup(setup, host.SessionType) + "”…"
+				report()
+				log.Printf("guest: opening setup %q for %s", setup, host.ContentID)
+				if err := openChosenSetup(setup, host.ContentID, host.SessionType); err != nil {
+					log.Printf("setup %q: %v", setup, err)
+					status = "Setup didn't open (" + err.Error() + "), opening F1 Live"
+					report()
+				} else {
+					setupAt = time.Now()
+				}
+				creatingAt = time.Now() // give the setup's players time to appear before opening one ourselves
+				continue
+			}
+			// MultiViewer is still starting (its debug port comes a little after its API): wait for it, or only
+			// F1 Live would open and the setup never (no onboards, no timing)
+			if time.Since(debugWait) < 45*time.Second {
+				status = "Waiting for MultiViewer, to open your setup…"
+				report()
+				continue
+			}
+			if setupFor != "nodebug:"+host.ContentID {
+				setupFor = "nodebug:" + host.ContentID
+				log.Printf("guest: MultiViewer has no debug port: only F1 Live, not setup %q", setup)
+			}
 		}
 		if feed == nil {
 			status = "Opening the host's session…"
+			if setupFor == host.ContentID && !setupAt.IsZero() && time.Since(setupAt) < 60*time.Second {
+				// the setup opened: its streams appear one by one (MultiViewer loads the session first); opening
+				// F1 Live ourselves now would give a second one
+				status = "Opening your setup…"
+				report()
+				continue
+			}
 			if time.Since(creatingAt) > createRetry {
+				log.Printf("guest: no stream of the host's session: opening F1 Live")
 				creatingAt = time.Now()
 				// always F1 LIVE (with commentary); INTERNATIONAL only for sessions without it
 				if _, err := playerCreate(host.ContentID, mainTitle); err != nil {
