@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,21 +26,30 @@ type SessionView struct {
 }
 
 var sessionNameCache struct {
+	sync.Mutex
 	contentID, name string
 	at              time.Time
 }
 
-// sessionName caches mvSessionName per content id for a while (it asks MultiViewer's windows).
+// sessionName caches mvSessionName per content id for a while (it asks MultiViewer's windows). The window and
+// the Stream Deck's status both ask, at the same time; MultiViewer is asked outside the lock.
 func sessionName(contentID string) string {
 	c := &sessionNameCache
+	c.Lock()
 	if c.contentID == contentID && c.name != "" && time.Since(c.at) < 30*time.Second {
-		return c.name
+		name := c.name
+		c.Unlock()
+		return name
 	}
-	c.contentID, c.name, c.at = contentID, mvSessionName(), time.Now()
-	if t, ok := contentTitles.Load(contentID); ok && c.name == "" {
-		c.name = t.(string)
+	c.Unlock()
+	name := mvSessionName()
+	if t, ok := contentTitles.Load(contentID); ok && name == "" {
+		name = t.(string)
 	}
-	return c.name
+	c.Lock()
+	c.contentID, c.name, c.at = contentID, name, time.Now()
+	c.Unlock()
+	return name
 }
 
 // sessionStart: the real-world time (UTC ms) the session starts: the scheduled start, or the moment the live
