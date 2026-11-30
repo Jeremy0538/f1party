@@ -31,6 +31,7 @@ import { DurableObject } from "cloudflare:workers";
 export interface Env {
 	ROOMS: DurableObjectNamespace<Room>;
 	SKIP_WEBHOOK_CHECK?: string; // local tests only (wrangler dev --var SKIP_WEBHOOK_CHECK:1), never set live
+	PREFIX?: string; // the path this relay answers on: "/f1party" (live, the default) or "/f1party-test" (test relay)
 }
 
 const CODE_RE = /^[A-Z0-9]{4,8}$/;
@@ -38,11 +39,13 @@ const CODE_RE = /^[A-Z0-9]{4,8}$/;
 export default {
 	async fetch(req: Request, env: Env): Promise<Response> {
 		const url = new URL(req.url);
-		const path = url.pathname.replace(/^\/f1party/, "") || "/";
+		const prefix = env.PREFIX || "/f1party";
+		const path = (url.pathname.startsWith(prefix + "/") ? url.pathname.slice(prefix.length) : url.pathname) || "/";
+		const base = url.origin + prefix; // links this relay hands out point back to itself
 		if (path === "/health") return new Response("ok");
 		const join = path.match(/^\/join\/([A-Za-z0-9]{4,8})$/);
 		if (join) return joinPage(join[1].toUpperCase());
-		if (path === "/post" && req.method === "POST") return postToDiscord(req, env, url.origin);
+		if (path === "/post" && req.method === "POST") return postToDiscord(req, env, base);
 		if (req.method === "POST") {
 			switch (path) {
 				case "/people": return people(req, env);
@@ -54,7 +57,7 @@ export default {
 				case "/team/kick": return teamAction(req, env, "teamKick");
 				case "/team/logo": return teamAction(req, env, "teamLogo");
 				case "/me/pic": return setPic(req, env);
-				case "/friend/link": return friendLink(req, env, url.origin);
+				case "/friend/link": return friendLink(req, env, base);
 				case "/friend/redeem": return friendRedeem(req, env);
 				case "/friend/ask": return friendOp(req, env, "friendAsk");
 				case "/friend/accept": return friendOp(req, env, "friendAccept");
@@ -64,7 +67,7 @@ export default {
 				case "/plan/rsvp": return planRsvp(req, env);
 			}
 		}
-		if (path === "/group/invite" && req.method === "POST") return groupInvite(req, env, url.origin);
+		if (path === "/group/invite" && req.method === "POST") return groupInvite(req, env, base);
 		if (path === "/group/redeem" && req.method === "POST") return groupRedeem(req, env);
 		const groupLink = path.match(/^\/group\/([A-Za-z0-9]{12,32})$/);
 		if (groupLink) return groupPage(groupLink[1]);
@@ -415,7 +418,7 @@ export class Room extends DurableObject<Env> {
 
 		if (cmd.op === "teamCreate") { // 1.3.0 apps send no id: such a team has no owner (nobody can rename it)
 			if (cmd.uid) { const d = await auth(); if (d) return d; }
-			if (!(await cap("teams:" + (cmd.ip || "?"), 3, 86400_000)) || !(await cap("teams", 10, 86400_000)))
+			if (!this.env.SKIP_WEBHOOK_CHECK && (!(await cap("teams:" + (cmd.ip || "?"), 3, 86400_000)) || !(await cap("teams", 10, 86400_000))))
 				return err("Too many new teams today, try again tomorrow", 429);
 			const id = random(8);
 			const key = `f1p_${id}${random(24)}`;
@@ -858,7 +861,7 @@ async function teamInfo(req: Request, env: Env): Promise<Response> {
 async function friendLink(req: Request, env: Env, origin: string): Promise<Response> {
 	const res = await groupCmd(env, { op: "friendLink", ...who(await readJSON(req)) });
 	if (!res.ok) return forward(res);
-	return Response.json({ url: `${origin}/f1party/friend/${((await res.json()) as { token: string }).token}` });
+	return Response.json({ url: `${origin}/friend/${((await res.json()) as { token: string }).token}` });
 }
 
 async function friendRedeem(req: Request, env: Env): Promise<Response> {
@@ -924,7 +927,7 @@ async function postToDiscord(req: Request, env: Env, origin: string): Promise<Re
 	const refused = (await check(code, kind, kind === "invite")) || (await check("__global:" + team.id, "global"));
 	if (refused) return refused;
 
-	const join = `[Join the party](<${origin}/f1party/join/${code}>)`;
+	const join = `[Join the party](<${origin}/join/${code}>)`;
 	const download = "\nNo F1 Party yet? [Download it](<https://github.com/Jeremy0538/f1party/releases/latest>)";
 	let text: string;
 	if (kind === "invite") {
@@ -951,7 +954,7 @@ async function groupInvite(req: Request, env: Env, origin: string): Promise<Resp
 	const res = await groupCmd(env, { op: "create", team: team.id });
 	if (!res.ok) return new Response(await res.text(), { status: res.status });
 	const { token } = (await res.json()) as { token: string };
-	return Response.json({ url: `${origin}/f1party/group/${token}` });
+	return Response.json({ url: `${origin}/group/${token}` });
 }
 
 async function groupRedeem(req: Request, env: Env): Promise<Response> {

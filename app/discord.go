@@ -113,8 +113,10 @@ func teamLinkToken(s string) string {
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
 		return ""
 	}
-	if rest, ok := strings.CutPrefix(u.Path, "/f1party/group/"); ok {
-		return groupToken("f1party://group/" + rest)
+	for _, p := range []string{"/f1party/group/", "/f1party-test/group/"} { // the live or the test relay
+		if rest, ok := strings.CutPrefix(u.Path, p); ok {
+			return groupToken("f1party://group/" + rest)
+		}
 	}
 	return ""
 }

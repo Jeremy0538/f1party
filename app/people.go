@@ -323,7 +323,10 @@ func (p *Party) checkPeople() {
 	}
 	// names the relay knows (renamed teams) and keys that stopped working
 	updateConfig(func(c *config) {
-		c.Teams = slices.DeleteFunc(c.Teams, func(t TeamRef) bool { return slices.Contains(r.Lost, t.Key) })
+		// the test relay doesn't know the live relay's teams: keep them for when this app is back on the live one
+		if !onTestRelay() {
+			c.Teams = slices.DeleteFunc(c.Teams, func(t TeamRef) bool { return slices.Contains(r.Lost, t.Key) })
+		}
 		for i := range c.Teams {
 			for _, ti := range r.Teams {
 				if ti.ID == teamID(c.Teams[i].Key) {
@@ -602,8 +605,10 @@ func friendLinkToken(s string) string {
 		rest, ok = strings.CutPrefix(s, "http://")
 	}
 	if ok {
-		if i := strings.Index(rest, "/f1party/friend/"); i > 0 && !strings.ContainsAny(rest[:i], "/?#") {
-			return groupToken("f1party://group/" + rest[i+len("/f1party/friend/"):])
+		for _, p := range []string{"/f1party/friend/", "/f1party-test/friend/"} { // the live or the test relay
+			if i := strings.Index(rest, p); i > 0 && !strings.ContainsAny(rest[:i], "/?#") {
+				return groupToken("f1party://group/" + rest[i+len(p):])
+			}
 		}
 	}
 	return ""

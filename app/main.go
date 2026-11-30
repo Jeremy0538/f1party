@@ -32,7 +32,14 @@ import (
 var version = "1.0.0"
 
 // Overridable for testing against `wrangler dev`: F1PARTY_RELAY=ws://localhost:8787/f1party/ws
-var relayURL = envOr("F1PARTY_RELAY", "wss://jeremyklootwijk.nl/f1party/ws")
+// relayDefault: the live relay; test builds from dev get the test relay instead (build.yml sets it with
+// -ldflags "-X main.relayDefault=…"), so relay changes are tried there before they reach everyone.
+var relayDefault = "wss://jeremyklootwijk.nl/f1party/ws"
+
+var relayURL = envOr("F1PARTY_RELAY", relayDefault)
+
+// onTestRelay: this app talks to the test relay (a test build). It has its own people, teams and parties.
+func onTestRelay() bool { return strings.Contains(relayURL, "/f1party-test/") }
 
 //go:embed ui.html
 var uiHTML []byte
