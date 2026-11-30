@@ -48,6 +48,7 @@ func envOr(k, def string) string {
 }
 
 func main() {
+	openLog()
 	afterUpdate(os.Args[1:])
 	cfg := loadConfig()
 	party := NewParty(cfg.Name, setupChoice(cfg.Setup))

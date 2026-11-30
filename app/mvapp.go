@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"os"
@@ -176,6 +177,7 @@ func mvStart() error {
 	}
 	go cmd.Wait()
 	mvStartAt = time.Now()
+	log.Printf("multiviewer: started (%s)", exe)
 	return nil
 }
 
@@ -215,6 +217,7 @@ func mvRestart() error {
 	if mvExe() == "" {
 		return mvNotFound()
 	}
+	log.Printf("multiviewer: restarting it (to get its debug port)")
 	mvQuit(false)
 	for i := 0; i < 20 && mvRunning(); i++ {
 		time.Sleep(500 * time.Millisecond)
@@ -230,6 +233,7 @@ func mvRestart() error {
 }
 
 func mvQuit(force bool) {
+	log.Printf("multiviewer: closing it (force %v)", force)
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":

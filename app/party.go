@@ -330,6 +330,7 @@ func (p *Party) Snapshot() Status {
 func (p *Party) set(f func(s *Status)) { p.mu.Lock(); f(&p.st); p.mu.Unlock() }
 
 func (p *Party) Start(mode, code, name string) {
+	log.Printf("party: %s of %s", mode, code)
 	p.Leave()
 	ctx, cancel := context.WithCancel(context.Background())
 	p.mu.Lock()
@@ -355,6 +356,7 @@ func (p *Party) Start(mode, code, name string) {
 }
 
 func (p *Party) Leave() {
+	log.Printf("party: left")
 	p.mu.Lock()
 	if p.cancel != nil {
 		p.cancel()
@@ -368,6 +370,7 @@ func (p *Party) Leave() {
 // Quit: the app is closing. The party loops stop (the party itself is kept for the next start) and a guest
 // gets the time to put MultiViewer's target latency back (at most 3 s).
 func (p *Party) Quit() {
+	log.Printf("app closing")
 	p.mu.Lock()
 	if p.cancel != nil {
 		p.cancel()
@@ -825,6 +828,8 @@ func (p *Party) guestLoop(ctx context.Context) {
 		effSteady   int
 		latencyCap  time.Time // give up waiting for it then
 		syncLater   bool      // a Sync to host came while it was still moving: done once it is there
+		loggedKind  string    // the status last written to the log (see report), and when
+		loggedAt    time.Time
 	)
 	// the previous loop finishes first (a guest's puts its target latency back, so this one doesn't take
 	// that as the original)
@@ -872,6 +877,15 @@ func (p *Party) guestLoop(ctx context.Context) {
 		p.mu.Unlock()
 		report := func() {
 			p.set(func(s *Status) { s.Status = status; s.Drift = drift })
+			// the log: every change of status, and every 30 s where the guest is
+			if k := statusKind(status); k != loggedKind || time.Since(loggedAt) > 30*time.Second {
+				ds := "no gap"
+				if drift != nil {
+					ds = fmt.Sprintf("gap %+.2f s", *drift)
+				}
+				log.Printf("guest: %s (%s)", status, ds)
+				loggedKind, loggedAt = k, time.Now()
+			}
 			if time.Since(lastReport) > 2*time.Second || req != sentReq || p.offerWire(3) != sentOffers {
 				st := status
 				offers := p.offerWire(3)
