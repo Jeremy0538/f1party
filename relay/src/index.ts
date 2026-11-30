@@ -440,7 +440,12 @@ export class Room extends DurableObject<Env> {
 				m.friends = [...new Set([...(cmd.friends as string[]), ...pending])].slice(0, 300);
 				let teams: string[] = cmd.teams.slice(0, 20);
 				const removed: string[] = []; // teams whose owner removed this app: it drops their key
-				for (const tid of teams) if ((await st.get<TeamRec>("team:" + tid))?.banned?.[cmd.uid] !== undefined) removed.push(tid);
+				for (const tid of teams) {
+					const t = await st.get<TeamRec>("team:" + tid);
+					// banned, or an old key (from before a removal) used by an app that wasn't in the team then
+					// (a removed member with a new identity): drop it
+					if (t?.banned?.[cmd.uid] !== undefined || ((cmd.oldKey || []).includes(tid) && t?.members?.[cmd.uid] === undefined)) removed.push(tid);
+				}
 				teams = teams.filter((tid) => !removed.includes(tid));
 				for (const tid of new Set([...m.teams, ...teams])) {
 					const t = await st.get<TeamRec>("team:" + tid);
@@ -799,11 +804,12 @@ async function people(req: Request, env: Env): Promise<Response> {
 	const teams: string[] = [];
 	const keyOf = new Map<string, string>();
 	const lost: string[] = []; // keys that no longer work (team gone, or the owner removed you): the app drops them
+	const oldKey: string[] = []; // teams this app only has a key from before a removal for
 	for (const key of (Array.isArray(body.teams) ? body.teams : []).slice(0, 20)) {
 		const t = await teamByKey(env, key, true);
-		if (t) { teams.push(t.id); keyOf.set(t.id, String(key)); } else lost.push(String(key));
+		if (t) { teams.push(t.id); keyOf.set(t.id, String(key)); if (!sameKey(String(key), t.key)) oldKey.push(t.id); } else lost.push(String(key));
 	}
-	const res = await groupCmd(env, { op: "presence", ...who(body), status: cleanStatus(body.status), friends, teams, plans: cleanPlans(body.plans) });
+	const res = await groupCmd(env, { op: "presence", ...who(body), status: cleanStatus(body.status), friends, teams, oldKey, plans: cleanPlans(body.plans) });
 	if (!res.ok) return forward(res);
 	const { removed, ...out } = (await res.json()) as { removed?: string[] };
 	for (const id of removed || []) if (keyOf.has(id)) lost.push(keyOf.get(id)!);
