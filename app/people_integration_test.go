@@ -2,7 +2,6 @@ package main
 
 import (
 	"os"
-	"strings"
 	"testing"
 )
 
@@ -40,7 +39,7 @@ func TestPeopleFlow(t *testing.T) {
 		t.Fatalf("team not saved: %+v", c.Teams)
 	}
 	link, err := newFriendLink()
-	if err != nil || !strings.Contains(link, "/f1party/friend/") {
+	if err != nil || friendLinkToken(link) == "" { // /f1party/friend/… (live) or /f1party-test/friend/… (test relay)
 		t.Fatal("friend link:", link, err)
 	}
 
