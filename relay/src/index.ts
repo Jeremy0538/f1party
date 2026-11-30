@@ -93,7 +93,7 @@ export default {
 type Attachment = { role: "host" | "guest"; name: string; drift?: number; at?: number; status?: string; people?: string; id?: string; v?: boolean };
 // who hosts this party: the host's member id, whether it was checked, when the host went away, and the member
 // the host is handing the party to
-type HostRec = { id: string; v: boolean; offAt?: number; handover?: string };
+type HostRec = { id: string; v: boolean; offAt?: number; handover?: string; handoverV?: boolean };
 
 // noCtl: no control characters in names and statuses other apps show.
 const noCtl = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "");
@@ -134,14 +134,15 @@ export class Room extends DurableObject<Env> {
 		const ip = req.headers.get("cf-connecting-ip") || "?";
 		const globalRoom = this.env.ROOMS.get(this.env.ROOMS.idFromName("__global"));
 		const probe = (miss: boolean) => globalRoom.fetch(`https://room/internal/probe?ip=${encodeURIComponent(ip)}&code=${encodeURIComponent(url.searchParams.get("room") || "")}&miss=${miss ? 1 : 0}`);
-		if ((await probe(role === "guest" && empty)).status === 429)
+		// (as host too: opening an empty room counts, or codes could be tried as a "host" without limit)
+		if ((await probe(empty)).status === 429)
 			return refuse("Too many wrong party codes. Wait a few minutes and check the code.", 4004);
 
 		if (role === "host") {
 			const hostOnline = this.ctx.getWebSockets("host").length > 0;
 			const gone = !hostOnline && host?.offAt !== undefined && now - host.offAt >= 15_000;
 			const same = !!host && !!id && id === host.id && (!!verified || !host.v);
-			const handedTo = !!host?.handover && !!id && id === host.handover;
+			const handedTo = !!host?.handover && !!id && id === host.handover && (!host.handoverV || !!verified);
 			if (host && !empty && !same && !handedTo && !gone) {
 				await probe(true);
 				return refuse("Someone else is hosting this party. Join it as a guest.", 4003);
@@ -212,7 +213,9 @@ export class Room extends DurableObject<Env> {
 				const out = { ...msg, t: "state", s: Date.now() };
 				const to = typeof msg.newHost === "string" && /^[0-9a-z]{4,16}$/.test(msg.newHost) ? msg.newHost : undefined;
 				const h = await this.ctx.storage.get<HostRec>("host");
-				if (h && h.handover !== to) { h.handover = to; await this.ctx.storage.put("host", h); }
+				// the member it goes to was checked (or isn't here as an unchecked one): only they can take it
+				const toV = !!to && !this.ctx.getWebSockets("guest").some((g) => { const a = g.deserializeAttachment() as Attachment; return a?.id === to && !a.v; });
+				if (h && (h.handover !== to || !!h.handoverV !== toV)) { h.handover = to; h.handoverV = to ? toV : undefined; await this.ctx.storage.put("host", h); }
 				await this.ctx.storage.put("state", out);
 				this.broadcast(out, "guest");
 				break;
@@ -239,6 +242,35 @@ export class Room extends DurableObject<Env> {
 			if (h) { h.offAt = Date.now(); await this.ctx.storage.put("host", h); }
 		}
 		this.sendMembers(ws);
+		// the last one left: in a day (and a bit) the party counts as gone and its records are removed
+		if (this.ctx.getWebSockets().filter((w) => w !== ws).length === 0) await this.ctx.storage.setAlarm(Date.now() + 86400_000 + 600_000);
+	}
+
+	// "__group" and "__global" sweep their own expired records once a day.
+	private async sweepSoon() {
+		if (!(await this.ctx.storage.get("sweeper"))) await this.ctx.storage.put("sweeper", true);
+		if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 86400_000);
+	}
+
+	// Alarm: a party room nobody came back to is removed; "__group"/"__global" drop expired links, used-up
+	// counters and old wrong-code records (everything else, like people and teams, stays).
+	async alarm() {
+		const st = this.ctx.storage, now = Date.now();
+		if (!(await st.get("sweeper"))) {
+			if (this.ctx.getWebSockets().length > 0) return;
+			const h = await st.get<HostRec>("host");
+			if (h && (h.offAt === undefined || now - h.offAt < 86400_000)) { await st.setAlarm((h.offAt ?? now) + 86400_000 + 600_000); return; }
+			await st.deleteAll();
+			return;
+		}
+		const gone: string[] = [];
+		for (const [k, v] of await st.list()) {
+			if ((k.startsWith("t:") || k.startsWith("fl:")) && (v as any)?.exp < now) gone.push(k);
+			else if (k.startsWith("probe:") && Object.values((v as Record<string, number>) || {}).every((t) => now - t >= 600_000)) gone.push(k);
+			else if (Array.isArray(v) && v.length > 0 && v.every((t) => typeof t === "number" && now - t > 86400_000)) gone.push(k); // a counter (cap) none of which counts any more
+		}
+		for (let i = 0; i < gone.length; i += 128) await st.delete(gone.slice(i, i + 128));
+		await st.setAlarm(now + 86400_000);
 	}
 
 	async webSocketError(ws: WebSocket) {
@@ -254,6 +286,7 @@ export class Room extends DurableObject<Env> {
 	// (in "__global") party codes tried per IP: more than 8 different codes that found no party in 10 minutes
 	// and the IP waits (429) until the oldest wrong one is 10 minutes old.
 	private async probe(ip: string, code: string, miss: boolean): Promise<Response> {
+		await this.sweepSoon();
 		const now = Date.now(), key = "probe:" + ip;
 		const tried = Object.fromEntries(Object.entries((await this.ctx.storage.get<Record<string, number>>(key)) || {}).filter(([, t]) => now - t < 600_000));
 		if (Object.keys(tried).length >= 8 && !(code in tried)) return new Response("wait", { status: 429 });
@@ -294,6 +327,7 @@ export class Room extends DurableObject<Env> {
 	private async people(cmd: any): Promise<Response> {
 		const now = Date.now();
 		const st = this.ctx.storage;
+		await this.sweepSoon();
 		const cap = async (name: string, max: number, windowMs: number) => {
 			const recent = ((await st.get<number[]>(name)) || []).filter((t) => now - t < windowMs);
 			if (recent.length >= max) return false;
