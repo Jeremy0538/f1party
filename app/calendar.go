@@ -14,10 +14,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -48,9 +50,12 @@ type plan struct {
 	At        int64  `json:"at"` // unix seconds: when the party starts
 	Replay    bool   `json:"replay,omitempty"`
 	Code      string `json:"code"`
-	Announced bool   `json:"announced,omitempty"`
+	Announced bool   `json:"announced,omitempty"` // posted to every Discord channel (see AnnouncedTo)
 	Reminded  bool   `json:"reminded,omitempty"`
-	ByHost    bool   `json:"byHost,omitempty"` // guest: the party's host planned it (shown, not kept)
+	// AnnouncedTo: the channels (Discord destinations) it was posted to, so one that failed is tried again
+	// without posting twice to the others
+	AnnouncedTo []string `json:"announcedTo,omitempty"`
+	ByHost      bool     `json:"byHost,omitempty"` // guest: the party's host planned it (shown, not kept)
 }
 
 var calendar struct {
@@ -849,10 +854,8 @@ func Plan(key int, at int64, name, code string) (*plan, error) {
 		}
 	}
 	if len(discordDests()) > 0 {
-		if err := toAllDests(func(d string) error { return announcePlan(d, name, pl) }); err != nil {
+		if err := announceTo(pl, name); err != nil {
 			log.Printf("plan announcement: %v", err)
-		} else {
-			pl.Announced = true
 		}
 	}
 	updateConfig(func(c *config) {
@@ -932,39 +935,53 @@ func (p *Party) runPlans() {
 		}
 		now := time.Now()
 		var due *plan
-		changed := false
-		var keep []plan
+		drop := map[string]bool{} // plan ids to remove
+		upd := map[string]plan{}  // plan ids with new flags
 		for _, pl := range c.Plans {
 			at := time.Unix(pl.At, 0)
 			switch {
 			case now.After(at.Add(30 * time.Minute)):
-				changed = true
-				continue // missed
+				drop[pl.ID] = true // missed
 			case !now.Before(at.Add(-planLead(pl))):
+				drop[pl.ID] = true
 				if due == nil {
 					x := pl
 					due = &x
-				}
-				changed = true
-				continue
-			case !pl.Announced && len(discordDests()) > 0 && now.Before(at.Add(-remindBefore)):
-				// planned without a team (or Discord didn't answer): announce it now
-				if err := toAllDests(func(d string) error { return announcePlan(d, cleanName(c.Name), &pl) }); err != nil {
-					log.Printf("plan announcement: %v", err)
 				} else {
-					pl.Announced, changed = true, true
+					// two planned parties at once: the first one starts, say so for the other
+					log.Printf("plan %q skipped: %q starts at the same time", pl.Title, due.Title)
+					p.SetNote("Two planned parties at the same time: started " + due.Title + ", not " + pl.Title)
 				}
+			case !pl.Announced && len(discordDests()) > 0 && now.Before(at.Add(-remindBefore)):
+				// planned without a team (or a Discord channel didn't answer): post it where it isn't yet
+				if err := announceTo(&pl, cleanName(c.Name)); err != nil {
+					log.Printf("plan announcement: %v", err)
+				}
+				upd[pl.ID] = pl
 			case !pl.Reminded && now.After(at.Add(-remindBefore)):
 				if err := toAllDests(func(d string) error { return remindPlan(d, cleanName(c.Name), &pl) }); err != nil {
 					log.Printf("plan reminder: %v", err)
 				}
 				notifyPlan(&pl)
-				pl.Reminded, changed = true, true
+				pl.Reminded = true
+				upd[pl.ID] = pl
 			}
-			keep = append(keep, pl)
 		}
-		if changed {
-			updateConfig(func(cc *config) { cc.Plans = keep })
+		if len(drop) > 0 || len(upd) > 0 {
+			// applied by id to the plans as they are now (one may have been added or cancelled meanwhile)
+			updateConfig(func(cc *config) {
+				var keep []plan
+				for _, x := range cc.Plans {
+					if drop[x.ID] {
+						continue
+					}
+					if u, ok := upd[x.ID]; ok && u.At == x.At {
+						x.Announced, x.AnnouncedTo, x.Reminded = u.Announced, u.AnnouncedTo, u.Reminded
+					}
+					keep = append(keep, x)
+				}
+				cc.Plans = keep
+			})
 		}
 		if due != nil {
 			p.startPlan(*due, c)
@@ -972,10 +989,31 @@ func (p *Party) runPlans() {
 	}
 }
 
+// announceTo posts the plan to the Discord channels it isn't on yet; Announced once it is on all of them.
+func announceTo(pl *plan, name string) error {
+	var last error
+	all := true
+	for _, d := range discordDests() {
+		if slices.Contains(pl.AnnouncedTo, d) {
+			continue
+		}
+		if err := announcePlan(d, name, pl); err != nil {
+			last, all = err, false
+			continue
+		}
+		pl.AnnouncedTo = append(pl.AnnouncedTo, d)
+	}
+	pl.Announced = all
+	return last
+}
+
 // waitLiveStream: the session's live stream on F1 TV, looked for every 10 s until it is there (at most until
 // 30 minutes after the start). Stops when you left the planned party meanwhile.
-func (p *Party) waitLiveStream(s CalSession, code string) (string, bool) {
+func (p *Party) waitLiveStream(s CalSession, code string, gen int64) (string, bool) {
 	for {
+		if sessionEnds.Load() != gen {
+			return "", false // the session was ended meanwhile
+		}
 		id, err := f1tvLive(s)
 		if err == nil {
 			return id, true
@@ -1009,9 +1047,11 @@ func (p *Party) startPlan(pl plan, c config) {
 		}
 	}
 	name := cleanName(c.Name)
-	if p.Snapshot().Mode == "idle" {
+	switching := p.Snapshot().Mode == "host" // hosting already: that party switches to this session
+	if !switching {
 		p.Start("host", pl.Code, name)
 	}
+	gen := sessionEnds.Load()
 	p.SetNote("Your planned party: " + pl.Title)
 	if len(discordDests()) > 0 {
 		what := pl.Title
@@ -1029,7 +1069,7 @@ func (p *Party) startPlan(pl plan, c config) {
 		if !pl.Replay {
 			// The party starts five minutes early, while F1 TV still shows the pre-session show as a stream of its
 			// own: the session's stream (with the F1 intro) goes live just before the start. Keep looking for it.
-			id, ok := p.waitLiveStream(s, pl.Code)
+			id, ok := p.waitLiveStream(s, pl.Code, gen)
 			if !ok {
 				return
 			}
@@ -1045,6 +1085,14 @@ func (p *Party) startPlan(pl plan, c config) {
 			contentID = id
 			contentTitles.Store(id, pl.Title)
 		}
+		// ended or left meanwhile (also while the replay was looked up): don't open it after all
+		if st := p.Snapshot(); sessionEnds.Load() != gen || st.Mode != "host" || st.Code != pl.Code {
+			return
+		}
+		if switching {
+			// the old session closes first, as when switching by hand (else both stay open)
+			mvCloseOthers(contentID, p.Setup() != "")
+		}
 		if err := p.openCalSession(s, contentID); err != nil {
 			p.SetNote(err.Error())
 			return
@@ -1054,3 +1102,6 @@ func (p *Party) startPlan(pl plan, c config) {
 		}
 	}()
 }
+
+// sessionEnds counts "End session" / closing F1: a planned party still waiting for its stream stops then.
+var sessionEnds atomic.Int64

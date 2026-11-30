@@ -1462,6 +1462,9 @@ var (
 // party stays, ready for the next session from the calendar); a guest stops watching just for themself
 // until the host opens another session, or until WatchAgain.
 func (p *Party) EndSession() error {
+	// what still runs for the session stops: the work after its setup, a planned party waiting for its stream
+	setupGen.Add(1)
+	sessionEnds.Add(1)
 	switch p.Snapshot().Mode {
 	case "guest":
 		id, _ := p.HostSession()
