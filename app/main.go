@@ -32,7 +32,14 @@ import (
 var version = "1.0.0"
 
 // Overridable for testing against `wrangler dev`: F1PARTY_RELAY=ws://localhost:8787/f1party/ws
-var relayURL = envOr("F1PARTY_RELAY", "wss://jeremyklootwijk.nl/f1party/ws")
+// relayDefault: the live relay; test builds from dev get the test relay instead (build.yml sets it with
+// -ldflags "-X main.relayDefault=…"), so relay changes are tried there before they reach everyone.
+var relayDefault = "wss://jeremyklootwijk.nl/f1party/ws"
+
+var relayURL = envOr("F1PARTY_RELAY", relayDefault)
+
+// onTestRelay: this app talks to the test relay (a test build). It has its own people, teams and parties.
+func onTestRelay() bool { return strings.Contains(relayURL, "/f1party-test/") }
 
 //go:embed ui.html
 var uiHTML []byte
@@ -48,6 +55,7 @@ func envOr(k, def string) string {
 }
 
 func main() {
+	openLog()
 	afterUpdate(os.Args[1:])
 	cfg := loadConfig()
 	party := NewParty(cfg.Name, setupChoice(cfg.Setup))
@@ -76,6 +84,7 @@ func main() {
 			wruntime.Show(appCtx)
 		}
 	}
+	showWindow = show
 	// hostAndInvite: host a party (or keep the one hosted now) and post the invite. With resync (the Stream Deck's
 	// Sync key held), a host that already runs a party first has everyone sync to them.
 	hostAndInvite := func(resync bool) (string, error) {
@@ -206,7 +215,7 @@ func main() {
 			}
 			return false
 		},
-		OnShutdown: func(context.Context) { stopTray(); taskbarRestore() },
+		OnShutdown: func(context.Context) { party.Quit(); stopTray(); taskbarRestore() },
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "nl.jeremyklootwijk.f1party",
 			OnSecondInstanceLaunch: func(d options.SecondInstanceData) { // already running: bring it to the front
@@ -288,7 +297,17 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 			Pic  string `json:"pic,omitempty"` // your profile picture's version (none: your initial)
 			// friends, teams, invites or requests changed: the window fetches /api/people again (push.go)
 			PeopleVer int64 `json:"peopleVer"`
-		}{s, open, picVersion(cfg.Pic), peopleVer.Load()})
+			PlanReady *PlanReady `json:"planReady,omitempty"` // a planned party waits for Open / Not now
+		}{s, open, picVersion(cfg.Pic), peopleVer.Load(), planReady()})
+	})
+	mux.HandleFunc("POST /api/plan/answer", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			ID   string `json:"id"`
+			At   int64  `json:"at"` // the time the question was about
+			Open bool   `json:"open"`
+		}
+		json.NewDecoder(r.Body).Decode(&in)
+		replyErr(w, party.AnswerPlan(in.ID, in.At, in.Open))
 	})
 	// The setup guide or the what's new window was shown: not again (until the next version).
 	mux.HandleFunc("POST /api/welcome/done", func(w http.ResponseWriter, r *http.Request) {
@@ -473,7 +492,11 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 	})
 	handle("/api/teaminvite/accept", func(w http.ResponseWriter, in *peopleReq) {
 		err := redeemGroupInvite(in.Token)
-		dropTeamInvite(in.Token)
+		// kept when the server couldn't be reached, so Accept can be tried again; gone once it worked or
+		// the link expired / the team is gone
+		if err == nil || strings.Contains(err.Error(), "expired") || strings.Contains(err.Error(), "doesn't exist") {
+			dropTeamInvite(in.Token)
+		}
 		replyErr(w, err)
 	})
 	handle("/api/teaminvite/dismiss", func(w http.ResponseWriter, in *peopleReq) {
@@ -911,6 +934,9 @@ type config struct {
 	TeamName       string         `json:"teamName,omitempty"`     // (1.3.0) name of the team key kept in Webhook
 	Teams          []TeamRef      `json:"teams,omitempty"`        // teams this app is in
 	Secret         string         `json:"secret,omitempty"`       // proves to the relay that MemberID is ours
+	// The test relay (test builds) gets its own secret and its own teams: the live ones never go there.
+	TeamsTest  []TeamRef `json:"teamsTest,omitempty"`
+	SecretTest string    `json:"secretTest,omitempty"`
 	InviteTo       *inviteTargets `json:"inviteTo,omitempty"`     // last Invite choice
 	DiscordAppID   string         `json:"discordAppId,omitempty"` // Discord application for Rich Presence (overrides the built-in one)
 	Last           *lastParty     `json:"last,omitempty"`

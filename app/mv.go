@@ -250,7 +250,11 @@ func playerSeekBy(id string, rel float64) error {
 // trackNow: the real-world time (UTC, ms) of the moment MultiViewer shows, from its live timing clock (the clock
 // it keeps in step with the video). The same instant of a session has the same track time on every computer,
 // whatever each one's stream delay, so it is the reference for live streams.
-func trackNow() (float64, bool) {
+func trackNow() (float64, bool) { return trackAt(0) }
+
+// trackAt: the track time at local moment atMs (unix ms; 0 = when MultiViewer answered), so a reading can be
+// matched to the moment it is sent or compared with (a slow answer doesn't count as drift).
+func trackAt(atMs float64) (float64, bool) {
 	var out struct {
 		C struct {
 			Paused     bool   `json:"paused"`
@@ -269,5 +273,8 @@ func trackNow() (float64, bool) {
 	if out.C.Paused {
 		return track, true
 	}
-	return track + (nowMs() - sys), true
+	if atMs == 0 {
+		atMs = nowMs()
+	}
+	return track + (atMs - sys), true
 }

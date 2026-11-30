@@ -1,0 +1,53 @@
+# CodeRabbit settings for F1 Party. The rules for everyone working on this repo are in CLAUDE.md.
+language: en-US
+reviews:
+  profile: chill
+  poem: false
+  auto_review:
+    enabled: true
+    # the default branch (master) is always reviewed; also every pull request into dev (own branch -> dev)
+    base_branches: ["dev"]
+    drafts: false
+  path_instructions:
+    - path: "**"
+      instructions: |
+        Workflow of this repo (also in CLAUDE.md, "Branches"):
+        1. Everyone works on their own branch, named after them (for example `jeremy`, `stan`). AI agents work
+           on the branch of the person they work for. Nothing is built from these branches.
+        2. An own branch is merged into `dev` once it builds, `go vet` and the tests pass (and the relay
+           integration tests against `wrangler dev` when relay/ changed). Every push to `dev` publishes a test
+           build (pre-release) that friends can install.
+        3. `dev` goes into `master` only after the change has been tried in a test build and works, and only with
+           the repo owner's go-ahead. Every push to `master` publishes a release to every user.
+        So: in a pull request into `dev`, look for anything that would break a test build; in a pull request
+        into `master`, also say clearly when something has not been tested in a real session yet (live sync and
+        opening sessions can only be tested during a real F1 session), and flag commits that never went
+        through `dev`.
+        Your findings are checked against the code by a person or an agent before anything is fixed, and
+        answered in the pull request. Give a concrete scenario for each finding (what goes wrong, when).
+        Never push to `dev` or `master` yourself.
+    - path: "app/**"
+      instructions: |
+        One static Go binary per platform, CGO off, no runtime dependencies (CLAUDE.md). It runs on Windows,
+        macOS and Linux: anything platform specific must go through runtime.GOOS or build tags. UI text is
+        short, plain English for non-technical friends.
+        Opening a session: change the setup MultiViewer opens (restoreJS in mvapp.go), never move, resize,
+        re-fullscreen or re-stack windows after a setup opened, except the checks listed in CLAUDE.md.
+    - path: "relay/**"
+      instructions: |
+        Cloudflare Worker + Durable Objects. App and relay must stay compatible: older apps keep working, or
+        both are released together. The relay is deployed separately by the repo owner, only from what is on
+        `dev` and after its integration tests pass. Check abuse cases (rate limits, records that grow without
+        bound, checks on who may do what) against SECURITY.md.
+  pre_merge_checks:
+    custom_checks:
+      - name: "Through dev first"
+        mode: warning
+        instructions: |
+          When the base branch is `master`, the head branch must be `dev`. Warn when it is not: changes reach
+          `master` only through `dev` and a test build (see CLAUDE.md, Branches). For other base branches
+          this check passes.
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns: ["CLAUDE.md", "SECURITY.md", "PLATFORMS.md", "TESTING.md"]

@@ -95,7 +95,10 @@ jobs:
         # (main.go's version is only the fallback for local builds).
         run: |
           v="${{ needs.version.outputs.v }}"
-          echo "LDFLAGS=-X main.version=$v" >> "$GITHUB_ENV"
+          ld="-X main.version=$v"
+          # test builds (dev) talk to the test relay, so relay changes are tried there first (see relay.yml)
+          if [[ "${{ needs.version.outputs.test }}" == true ]]; then ld="$ld -X main.relayDefault=wss://jeremyklootwijk.nl/f1party-test/ws"; fi
+          echo "LDFLAGS=$ld" >> "$GITHUB_ENV"
           sed -i.bak "s/\"productVersion\": \"[^\"]*\"/\"productVersion\": \"$v\"/" wails.json && rm -f wails.json.bak
       - name: Build
         run: wails build -clean -trimpath -platform ${{ matrix.platform }} ${{ matrix.flags }} ${{ matrix.tags && format('-tags {0}', matrix.tags) || '' }} ${LDFLAGS:+-ldflags "$LDFLAGS"}

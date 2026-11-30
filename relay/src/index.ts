@@ -31,6 +31,8 @@ import { DurableObject } from "cloudflare:workers";
 export interface Env {
 	ROOMS: DurableObjectNamespace<Room>;
 	SKIP_WEBHOOK_CHECK?: string; // local tests only (wrangler dev --var SKIP_WEBHOOK_CHECK:1), never set live
+	SKIP_LIMITS?: string; // local tests only (--var SKIP_LIMITS:1): no cap on new teams per day; never set live
+	PREFIX?: string; // the path this relay answers on: "/f1party" (live, the default) or "/f1party-test" (test relay)
 }
 
 const CODE_RE = /^[A-Z0-9]{4,8}$/;
@@ -38,11 +40,13 @@ const CODE_RE = /^[A-Z0-9]{4,8}$/;
 export default {
 	async fetch(req: Request, env: Env): Promise<Response> {
 		const url = new URL(req.url);
-		const path = url.pathname.replace(/^\/f1party/, "") || "/";
+		const prefix = env.PREFIX || "/f1party";
+		const path = (url.pathname.startsWith(prefix + "/") ? url.pathname.slice(prefix.length) : url.pathname) || "/";
+		const base = url.origin + prefix; // links this relay hands out point back to itself
 		if (path === "/health") return new Response("ok");
 		const join = path.match(/^\/join\/([A-Za-z0-9]{4,8})$/);
 		if (join) return joinPage(join[1].toUpperCase());
-		if (path === "/post" && req.method === "POST") return postToDiscord(req, env, url.origin);
+		if (path === "/post" && req.method === "POST") return postToDiscord(req, env, base);
 		if (req.method === "POST") {
 			switch (path) {
 				case "/people": return people(req, env);
@@ -54,7 +58,7 @@ export default {
 				case "/team/kick": return teamAction(req, env, "teamKick");
 				case "/team/logo": return teamAction(req, env, "teamLogo");
 				case "/me/pic": return setPic(req, env);
-				case "/friend/link": return friendLink(req, env, url.origin);
+				case "/friend/link": return friendLink(req, env, base);
 				case "/friend/redeem": return friendRedeem(req, env);
 				case "/friend/ask": return friendOp(req, env, "friendAsk");
 				case "/friend/accept": return friendOp(req, env, "friendAccept");
@@ -64,7 +68,7 @@ export default {
 				case "/plan/rsvp": return planRsvp(req, env);
 			}
 		}
-		if (path === "/group/invite" && req.method === "POST") return groupInvite(req, env, url.origin);
+		if (path === "/group/invite" && req.method === "POST") return groupInvite(req, env, base);
 		if (path === "/group/redeem" && req.method === "POST") return groupRedeem(req, env);
 		const groupLink = path.match(/^\/group\/([A-Za-z0-9]{12,32})$/);
 		if (groupLink) return groupPage(groupLink[1]);
@@ -93,7 +97,7 @@ export default {
 type Attachment = { role: "host" | "guest"; name: string; drift?: number; at?: number; status?: string; people?: string; id?: string; v?: boolean };
 // who hosts this party: the host's member id, whether it was checked, when the host went away, and the member
 // the host is handing the party to
-type HostRec = { id: string; v: boolean; offAt?: number; handover?: string };
+type HostRec = { id: string; v: boolean; offAt?: number; handover?: string; handoverV?: boolean };
 
 // noCtl: no control characters in names and statuses other apps show.
 const noCtl = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "");
@@ -134,14 +138,15 @@ export class Room extends DurableObject<Env> {
 		const ip = req.headers.get("cf-connecting-ip") || "?";
 		const globalRoom = this.env.ROOMS.get(this.env.ROOMS.idFromName("__global"));
 		const probe = (miss: boolean) => globalRoom.fetch(`https://room/internal/probe?ip=${encodeURIComponent(ip)}&code=${encodeURIComponent(url.searchParams.get("room") || "")}&miss=${miss ? 1 : 0}`);
-		if ((await probe(role === "guest" && empty)).status === 429)
+		// (as host too: opening an empty room counts, or codes could be tried as a "host" without limit)
+		if ((await probe(empty)).status === 429)
 			return refuse("Too many wrong party codes. Wait a few minutes and check the code.", 4004);
 
 		if (role === "host") {
 			const hostOnline = this.ctx.getWebSockets("host").length > 0;
 			const gone = !hostOnline && host?.offAt !== undefined && now - host.offAt >= 15_000;
 			const same = !!host && !!id && id === host.id && (!!verified || !host.v);
-			const handedTo = !!host?.handover && !!id && id === host.handover;
+			const handedTo = !!host?.handover && !!id && id === host.handover && (!host.handoverV || !!verified);
 			if (host && !empty && !same && !handedTo && !gone) {
 				await probe(true);
 				return refuse("Someone else is hosting this party. Join it as a guest.", 4003);
@@ -212,7 +217,9 @@ export class Room extends DurableObject<Env> {
 				const out = { ...msg, t: "state", s: Date.now() };
 				const to = typeof msg.newHost === "string" && /^[0-9a-z]{4,16}$/.test(msg.newHost) ? msg.newHost : undefined;
 				const h = await this.ctx.storage.get<HostRec>("host");
-				if (h && h.handover !== to) { h.handover = to; await this.ctx.storage.put("host", h); }
+				// the member it goes to was checked (or isn't here as an unchecked one): only they can take it
+				const toV = !!to && !this.ctx.getWebSockets("guest").some((g) => { const a = g.deserializeAttachment() as Attachment; return a?.id === to && !a.v; });
+				if (h && (h.handover !== to || !!h.handoverV !== toV)) { h.handover = to; h.handoverV = to ? toV : undefined; await this.ctx.storage.put("host", h); }
 				await this.ctx.storage.put("state", out);
 				this.broadcast(out, "guest");
 				break;
@@ -239,6 +246,35 @@ export class Room extends DurableObject<Env> {
 			if (h) { h.offAt = Date.now(); await this.ctx.storage.put("host", h); }
 		}
 		this.sendMembers(ws);
+		// the last one left: in a day (and a bit) the party counts as gone and its records are removed
+		if (this.ctx.getWebSockets().filter((w) => w !== ws).length === 0) await this.ctx.storage.setAlarm(Date.now() + 86400_000 + 600_000);
+	}
+
+	// "__group" and "__global" sweep their own expired records once a day.
+	private async sweepSoon() {
+		if (!(await this.ctx.storage.get("sweeper"))) await this.ctx.storage.put("sweeper", true);
+		if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 86400_000);
+	}
+
+	// Alarm: a party room nobody came back to is removed; "__group"/"__global" drop expired links, used-up
+	// counters and old wrong-code records (everything else, like people and teams, stays).
+	async alarm() {
+		const st = this.ctx.storage, now = Date.now();
+		if (!(await st.get("sweeper"))) {
+			if (this.ctx.getWebSockets().length > 0) return;
+			const h = await st.get<HostRec>("host");
+			if (h && (h.offAt === undefined || now - h.offAt < 86400_000)) { await st.setAlarm((h.offAt ?? now) + 86400_000 + 600_000); return; }
+			await st.deleteAll();
+			return;
+		}
+		const gone: string[] = [];
+		for (const [k, v] of await st.list()) {
+			if ((k.startsWith("t:") || k.startsWith("fl:")) && (v as any)?.exp < now) gone.push(k);
+			else if (k.startsWith("probe:") && Object.values((v as Record<string, number>) || {}).every((t) => now - t >= 600_000)) gone.push(k);
+			else if (Array.isArray(v) && v.length > 0 && v.every((t) => typeof t === "number" && now - t > 86400_000)) gone.push(k); // a counter (cap) none of which counts any more
+		}
+		for (let i = 0; i < gone.length; i += 128) await st.delete(gone.slice(i, i + 128));
+		await st.setAlarm(now + 86400_000);
 	}
 
 	async webSocketError(ws: WebSocket) {
@@ -254,6 +290,7 @@ export class Room extends DurableObject<Env> {
 	// (in "__global") party codes tried per IP: more than 8 different codes that found no party in 10 minutes
 	// and the IP waits (429) until the oldest wrong one is 10 minutes old.
 	private async probe(ip: string, code: string, miss: boolean): Promise<Response> {
+		await this.sweepSoon();
 		const now = Date.now(), key = "probe:" + ip;
 		const tried = Object.fromEntries(Object.entries((await this.ctx.storage.get<Record<string, number>>(key)) || {}).filter(([, t]) => now - t < 600_000));
 		if (Object.keys(tried).length >= 8 && !(code in tried)) return new Response("wait", { status: 429 });
@@ -294,6 +331,7 @@ export class Room extends DurableObject<Env> {
 	private async people(cmd: any): Promise<Response> {
 		const now = Date.now();
 		const st = this.ctx.storage;
+		await this.sweepSoon();
 		const cap = async (name: string, max: number, windowMs: number) => {
 			const recent = ((await st.get<number[]>(name)) || []).filter((t) => now - t < windowMs);
 			if (recent.length >= max) return false;
@@ -381,7 +419,7 @@ export class Room extends DurableObject<Env> {
 
 		if (cmd.op === "teamCreate") { // 1.3.0 apps send no id: such a team has no owner (nobody can rename it)
 			if (cmd.uid) { const d = await auth(); if (d) return d; }
-			if (!(await cap("teams:" + (cmd.ip || "?"), 3, 86400_000)) || !(await cap("teams", 10, 86400_000)))
+			if (!this.env.SKIP_LIMITS && (!(await cap("teams:" + (cmd.ip || "?"), 3, 86400_000)) || !(await cap("teams", 10, 86400_000))))
 				return err("Too many new teams today, try again tomorrow", 429);
 			const id = random(8);
 			const key = `f1p_${id}${random(24)}`;
@@ -406,7 +444,12 @@ export class Room extends DurableObject<Env> {
 				m.friends = [...new Set([...(cmd.friends as string[]), ...pending])].slice(0, 300);
 				let teams: string[] = cmd.teams.slice(0, 20);
 				const removed: string[] = []; // teams whose owner removed this app: it drops their key
-				for (const tid of teams) if ((await st.get<TeamRec>("team:" + tid))?.banned?.[cmd.uid] !== undefined) removed.push(tid);
+				for (const tid of teams) {
+					const t = await st.get<TeamRec>("team:" + tid);
+					// banned, or an old key (from before a removal) used by an app that wasn't in the team then
+					// (a removed member with a new identity): drop it
+					if (t?.banned?.[cmd.uid] !== undefined || ((cmd.oldKey || []).includes(tid) && t?.members?.[cmd.uid] === undefined)) removed.push(tid);
+				}
 				teams = teams.filter((tid) => !removed.includes(tid));
 				for (const tid of new Set([...m.teams, ...teams])) {
 					const t = await st.get<TeamRec>("team:" + tid);
@@ -457,7 +500,8 @@ export class Room extends DurableObject<Env> {
 						const u = await user(id);
 						if (u) person(id, u).teams.push(tid);
 					}
-					teamsOut.push({ id: tid, name: t.name, logo: t.logo, owner: t.owner === cmd.uid, ownerId: t.owner, members: members.length + 1 });
+					teamsOut.push({ id: tid, name: t.name, logo: t.logo, owner: t.owner === cmd.uid, ownerId: t.owner, members: members.length + 1,
+						key: t.banned?.[cmd.uid] === undefined ? t.key : undefined }); // the current key (new after someone was removed)
 				}
 				// friend requests: the ones to you (with who sent them), and which teammates you asked
 				const requests = [];
@@ -529,6 +573,10 @@ export class Room extends DurableObject<Env> {
 				if (!/^[0-9a-f]{12}$/.test(cmd.member) || cmd.member === cmd.uid) return err("Bad request");
 				if (t.members) delete t.members[cmd.member];
 				(t.banned ||= {})[cmd.member] = now;
+				// a new team key: the removed one keeps the old key, which then only lets members who stay pick up
+				// the new one at their next check-in (no new team links, no Discord posts with it)
+				t.oldKeys = [t.key, ...(t.oldKeys || [])].slice(0, 5);
+				t.key = `f1p_${cmd.team}${random(24)}`;
 				await st.put("team:" + cmd.team, t);
 				await inbox(cmd.member, { type: "kicked", team: t.name, name: m.name });
 				this.poke(await teamPeople(cmd.team, cmd.uid));
@@ -686,8 +734,8 @@ function sameKey(a: string, b: string): boolean {
 	return diff === 0;
 }
 
-type Team = { id: string; name: string; webhook: string; key: string };
-type TeamRec = { name: string; webhook: string; key: string; created: number; owner?: string; members?: Record<string, number>; banned?: Record<string, number>; logo?: string };
+type Team = { id: string; name: string; webhook: string; key: string; oldKeys?: string[] };
+type TeamRec = { name: string; webhook: string; key: string; oldKeys?: string[]; created: number; owner?: string; members?: Record<string, number>; banned?: Record<string, number>; logo?: string };
 type PlanIn = { id: string; title: string; at: number; code: string; replay: boolean; session: number };
 type PlanRec = PlanIn & { rsvp: Record<string, { a: string; name: string }> };
 type User = { secret: string; name: string; status?: any; seen: number; friends: string[]; teams: string[]; pic?: string };
@@ -727,12 +775,16 @@ async function teamById(env: Env, id: string): Promise<Team | null> {
 	return res.ok ? { id, ...((await res.json()) as Omit<Team, "id">) } : null;
 }
 
-async function teamByKey(env: Env, key: unknown): Promise<Team | null> {
+// teamByKey: the team this key belongs to. A key from before someone was removed from the team (the team got a
+// new key then) only counts with oldOK: the check-in, where a member who is still in the team gets the new key.
+async function teamByKey(env: Env, key: unknown, oldOK = false): Promise<Team | null> {
 	if (typeof key !== "string" || key.length > 200) return null;
 	const m = /^f1p_([A-Za-z0-9]{8})[A-Za-z0-9]{24}$/.exec(key);
 	if (!m) return null;
 	const t = await teamById(env, m[1]);
-	return t && sameKey(key, t.key) ? t : null;
+	if (!t) return null;
+	if (sameKey(key, t.key)) return t;
+	return oldOK && (t.oldKeys || []).some((k) => sameKey(key, k)) ? t : null;
 }
 
 const readJSON = async (req: Request): Promise<any> => { try { return await req.json(); } catch { return null; } };
@@ -756,11 +808,12 @@ async function people(req: Request, env: Env): Promise<Response> {
 	const teams: string[] = [];
 	const keyOf = new Map<string, string>();
 	const lost: string[] = []; // keys that no longer work (team gone, or the owner removed you): the app drops them
+	const oldKey: string[] = []; // teams this app only has a key from before a removal for
 	for (const key of (Array.isArray(body.teams) ? body.teams : []).slice(0, 20)) {
-		const t = await teamByKey(env, key);
-		if (t) { teams.push(t.id); keyOf.set(t.id, String(key)); } else lost.push(String(key));
+		const t = await teamByKey(env, key, true);
+		if (t) { teams.push(t.id); keyOf.set(t.id, String(key)); if (!sameKey(String(key), t.key)) oldKey.push(t.id); } else lost.push(String(key));
 	}
-	const res = await groupCmd(env, { op: "presence", ...who(body), status: cleanStatus(body.status), friends, teams, plans: cleanPlans(body.plans) });
+	const res = await groupCmd(env, { op: "presence", ...who(body), status: cleanStatus(body.status), friends, teams, oldKey, plans: cleanPlans(body.plans) });
 	if (!res.ok) return forward(res);
 	const { removed, ...out } = (await res.json()) as { removed?: string[] };
 	for (const id of removed || []) if (keyOf.has(id)) lost.push(keyOf.get(id)!);
@@ -809,7 +862,7 @@ async function teamInfo(req: Request, env: Env): Promise<Response> {
 async function friendLink(req: Request, env: Env, origin: string): Promise<Response> {
 	const res = await groupCmd(env, { op: "friendLink", ...who(await readJSON(req)) });
 	if (!res.ok) return forward(res);
-	return Response.json({ url: `${origin}/f1party/friend/${((await res.json()) as { token: string }).token}` });
+	return Response.json({ url: `${origin}/friend/${((await res.json()) as { token: string }).token}` });
 }
 
 async function friendRedeem(req: Request, env: Env): Promise<Response> {
@@ -875,7 +928,7 @@ async function postToDiscord(req: Request, env: Env, origin: string): Promise<Re
 	const refused = (await check(code, kind, kind === "invite")) || (await check("__global:" + team.id, "global"));
 	if (refused) return refused;
 
-	const join = `[Join the party](<${origin}/f1party/join/${code}>)`;
+	const join = `[Join the party](<${origin}/join/${code}>)`;
 	const download = "\nNo F1 Party yet? [Download it](<https://github.com/Jeremy0538/f1party/releases/latest>)";
 	let text: string;
 	if (kind === "invite") {
@@ -902,7 +955,7 @@ async function groupInvite(req: Request, env: Env, origin: string): Promise<Resp
 	const res = await groupCmd(env, { op: "create", team: team.id });
 	if (!res.ok) return new Response(await res.text(), { status: res.status });
 	const { token } = (await res.json()) as { token: string };
-	return Response.json({ url: `${origin}/f1party/group/${token}` });
+	return Response.json({ url: `${origin}/group/${token}` });
 }
 
 async function groupRedeem(req: Request, env: Env): Promise<Response> {

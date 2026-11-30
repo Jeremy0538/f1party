@@ -139,7 +139,10 @@ type ghRelease struct {
 }
 
 // newestRelease: the newest stable release, or with test builds on the newest release of any kind.
-func newestRelease(test bool) (*Update, error) {
+func newestRelease(test bool) (*Update, error) { return newestReleaseOf(test, false) }
+
+// newestReleaseOf: with onlyTest just the test builds (pre-releases), also when a newer release is out.
+func newestReleaseOf(test, onlyTest bool) (*Update, error) {
 	c := &http.Client{Timeout: 10 * time.Second}
 	url := releasesAPI
 	if test {
@@ -171,7 +174,7 @@ func newestRelease(test bool) (*Update, error) {
 	var best *ghRelease
 	for i := range list {
 		r := &list[i]
-		if r.Draft || (r.Prerelease && !test) {
+		if r.Draft || (r.Prerelease && !test) || (onlyTest && !r.Prerelease) {
 			continue
 		}
 		if best == nil || compareVersions(strings.TrimPrefix(r.Tag, "v"), strings.TrimPrefix(best.Tag, "v")) > 0 {
@@ -267,7 +270,7 @@ func (p *Party) checkUpdate() (latest string, err error) {
 // InstallTestBuild (Settings → Updates): install the newest test build, also when it's the version running
 // now (to test an install again).
 func (p *Party) InstallTestBuild() error {
-	u, err := newestRelease(true)
+	u, err := newestReleaseOf(true, true)
 	if err != nil {
 		return err
 	}

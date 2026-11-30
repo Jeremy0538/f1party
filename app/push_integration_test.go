@@ -22,6 +22,8 @@ func TestPushLine(t *testing.T) {
 	dirA, dirB := t.TempDir(), t.TempDir()
 	as := func(dir, name string) {
 		t.Setenv("XDG_CONFIG_HOME", dir)
+		t.Setenv("APPDATA", dir)
+		t.Setenv("HOME", dir)
 		updateConfig(func(c *config) { c.Name = name })
 	}
 	p := &Party{}

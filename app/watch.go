@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -277,11 +278,15 @@ var watchNow struct {
 	loopOnce   sync.Once
 }
 
+// setupGen: counts setups opened and sessions closed; the work after a setup stops when it changed.
+var setupGen atomic.Int64
+
 // afterSetup runs once a setup is opening: wait for the timing, then the onboards, Live Timing, Ultimate F1
 // Viewer and battle mode (in the background; each part only when it is on).
 func afterSetup(setup, contentID string, expected []expPlayer) {
+	gen := setupGen.Add(1)
 	go func() {
-		checkSetupPlayers(expected) // steps 2 and 3: every stream in its place, then F1 Live fullscreen
+		checkSetupPlayers(expected, contentID) // steps 2 and 3: every stream in its place, then F1 Live fullscreen
 		c := loadConfig()
 		timing := false
 		for i := 0; i < 25 && !timing; i++ {
@@ -296,6 +301,9 @@ func afterSetup(setup, contentID string, expected []expPlayer) {
 		}
 		if c.FitTiming {
 			fitLiveTiming(true)
+		}
+		if setupGen.Load() != gen {
+			return // the session was ended (or another setup opened) in the meantime: don't reopen the viewer
 		}
 		if id := uf1LayoutFor(setup); id != "" && uf1Installed() {
 			if c.Uf1CloseFirst {
@@ -326,6 +334,9 @@ func afterSetup(setup, contentID string, expected []expPlayer) {
 				}
 			}
 		}
+		if setupGen.Load() != gen {
+			return
+		}
 		afterSetupWindows()
 		watchNow.loopOnce.Do(func() { go watchLoop() })
 	}()
@@ -344,13 +355,14 @@ type expPlayer struct {
 //  2. every stream that isn't fullscreen is where the setup has it (else it is put there, checked again);
 //  3. a stream the setup has fullscreen (F1 Live): first in its own place (bottom right), then fullscreen,
 //     checked until it is.
-func checkSetupPlayers(exp []expPlayer) {
+func checkSetupPlayers(exp []expPlayer, contentID string) {
 	if len(exp) == 0 {
 		return
 	}
+	// only this session's players (another session's F1 Live may still be open)
 	find := func(ps []Player, title string) *Player {
 		for i := range ps {
-			if ps[i].StreamData != nil && strings.EqualFold(ps[i].StreamData.Title, title) {
+			if sd := ps[i].StreamData; sd != nil && strings.EqualFold(sd.Title, title) && (contentID == "" || sd.ContentID == contentID) {
 				return &ps[i]
 			}
 		}
@@ -878,6 +890,8 @@ func updateBattle() bool {
 // closeF1: MultiViewer and Ultimate F1 Viewer closed (as set), the watching desktop removed or left, the
 // lights and the taskbar back.
 func closeF1() {
+	setupGen.Add(1) // what still runs after the last setup opened stops (no viewer reopened after this)
+	sessionEnds.Add(1)
 	c := loadConfig()
 	stopLights()
 	if !c.CloseUf1Off && !c.Uf1Off {

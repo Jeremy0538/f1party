@@ -78,10 +78,37 @@ Known gap: sync during a real live session has not been tested yet (only replays
 ### Releases and deploy
 
 - Releases are automatic: every push to master (except pushes that only touch docs/, relay/ or Markdown) runs .github/workflows/build.yml, which takes the newest vX.Y.Z tag plus one minor (1.5.0 -> 1.6.0), builds Windows and Linux with that version baked in, and publishes the GitHub release. Do not create releases by hand. For a specific version (a major bump), push a tag like v2.0.0 instead. var version in app/main.go is only the fallback for local builds. The README download links point to releases/latest, so the file names must stay the same.
-- Relay deploy (needs access to the Cloudflare account that owns jeremyklootwijk.nl): cd relay && npx wrangler deploy. Only the repo owner can do this. Other contributors test against wrangler dev.
+- Two relays, each its own Worker with its own data (people, teams, parties):
+  - live: `f1party-relay` at wss://jeremyklootwijk.nl/f1party/ws, used by releases (from master);
+  - test: `f1party-relay-test` at wss://jeremyklootwijk.nl/f1party-test/ws, used by test builds (from dev; build.yml
+    sets `main.relayDefault`). A test build only meets other test builds: parties, friends' status and teams
+    are separate. The app keeps the live relay's teams while it is on the test relay.
+- Relay deploys are automatic (.github/workflows/relay.yml), nobody deploys by hand: a push to dev that changes
+  relay/ runs the type check and the integration tests against `wrangler dev`, then deploys the test relay; a
+  push to master does the same for the live relay. A failing test deploys nothing. Roll back: Actions -> Relay
+  -> Run workflow -> rollback (test or live), which puts the previous version back.
+- It needs the repository secrets CLOUDFLARE_API_TOKEN (a token from the "Edit Cloudflare Workers" template,
+  limited to this account and the zone jeremyklootwijk.nl) and CLOUDFLARE_ACCOUNT_ID. Locally, test against
+  `wrangler dev` (add `--env test` for the test relay, and `--var SKIP_WEBHOOK_CHECK:1 --var SKIP_LIMITS:1` so tests
+  can make teams; never set those two on a deployed relay).
 
 ### Branches
 
-- Work on the dev branch, never commit straight to master: every push to master publishes a release. Merge dev into master only when the user asks for a release.
+Three levels, each one a step closer to your friends:
+
+1. Your own branch, named after you (for example `jeremy`, `stan`). Every change starts here. Push it as often as
+   you like; nothing is built from it.
+2. `dev`: shared by everyone. Merge your branch into dev only when it builds, `go vet` and the tests pass (and
+   the integration tests against `wrangler dev` when the relay changed). Every push to dev publishes a test
+   build (pre-release). Always `git fetch` and merge the newest dev first: other people push to it too.
+3. `master`: every push publishes a release to everyone. Merge dev into master only after the change has been
+   tried in a test build from dev and works there, and only with the repo owner's go-ahead. Never commit
+   straight to master.
+
+- Never push to someone else's own branch. An agent works on the branch of the person it works for.
+- Pull requests (dev into master, or your branch into dev) get a review from CodeRabbit. Check each of its
+  points against the code, fix the real ones on your branch, and answer it in the pull request.
+- The relay deploys itself with the branch (see Releases and deploy): dev -> test relay, master -> live relay.
+  Relay changes must keep older apps working, because a release only follows later.
 
 - Per platform (Linux, Windows, cloud): read PLATFORMS.md first; PARITY.md says what works where.

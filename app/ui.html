@@ -1592,6 +1592,7 @@ async function refresh() {
 	}
 	$("ver").textContent = s.version;
 	welcome(s.welcome);
+	askPlan(s.planReady);
 	if (s.open === "cal") showTab("cal");
 	const up = s.update;
 	$("update").classList.toggle("hidden", !up);
@@ -2156,6 +2157,17 @@ function showNews(news) {
 	$("modalcancel").classList.add("hidden");
 	post("/api/welcome/done").catch(() => {});
 }
+// A planned party's time came: nothing opens by itself, the window asks first (once per plan).
+const planAsked = new Set();
+async function askPlan(pr) {
+	const key = pr && pr.id + "@" + pr.at; // moved to another time: asked again
+	if (!pr || planAsked.has(key) || !$("modal").classList.contains("hidden")) return;
+	planAsked.add(key);
+	const at = new Date(pr.at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+	const open = await ask("Your planned party", `${pr.title}${pr.replay ? " (replay)" : ""} starts at ${at}. Open everything now? This starts the party, sends the invite and opens MultiViewer with your setup.`, "Open", "Not now");
+	try { await post("/api/plan/answer", { id: pr.id, at: pr.at, open }); }
+	catch (e) { planAsked.delete(key); toast("Couldn't answer the planned party", e.message, false); }
+}
 let welcomed = false;
 function welcome(w) {
 	if (welcomed || !w || !$("modal").classList.contains("hidden")) return;
@@ -2369,14 +2381,17 @@ function groupFace(rs) {
 	}
 	return g;
 }
+let calSeq = 0; // only the newest calendar answer counts (an older, slower one would undo a newer choice)
 async function refreshCal() {
 	if (tab !== "cal") return;
+	const seq = ++calSeq;
 	let d;
 	try {
 		const r = await fetch("/api/calendar" + (calMeeting ? "?meeting=" + calMeeting : ""));
 		if (!r.ok) throw new Error((await r.text()).trim());
 		d = await r.json();
-	} catch (e) { $("calerr").textContent = e.message; return; }
+	} catch (e) { if (seq === calSeq) $("calerr").textContent = e.message; return; }
+	if (seq !== calSeq) return;
 	const w = d.weekend; calData = w; calMeeting = w.meeting.key; notifyOK = d.notifications !== false;
 	$("calname").textContent = (w.meeting.name || "").replace("Grand Prix", "GP");
 	renderCalNext(w);
@@ -2635,7 +2650,14 @@ function bell(x) {
 	else { b.title = x.bell ? "Notifications for this session: on (click to turn off)" : "Get notifications for this session (at the moments under Before)"; b.setAttribute("aria-label", b.title); }
 	return b;
 }
-$("notifymode").onchange = async () => { await post("/api/calendar/notify", { mode: $("notifymode").value }); refreshCal(); };
+// Notifications for a whole kind of session only change by a real choice in this menu: not by scrolling over it
+// (WebKit changes a focused select on the wheel) or a change the page made itself.
+$("notifymode").addEventListener("wheel", (e) => e.preventDefault(), { passive: false });
+$("notifymode").onchange = async (e) => {
+	if (!e.isTrusted) return;
+	await post("/api/calendar/notify", { mode: $("notifymode").value });
+	refreshCal();
+};
 
 refreshMV(); refreshDiscord(); refreshSession();
 setInterval(refreshCal, 30000);
