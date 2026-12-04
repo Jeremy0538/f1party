@@ -57,6 +57,14 @@ func envOr(k, def string) string {
 func main() {
 	openLog()
 	afterUpdate(os.Args[1:])
+	// Started by Windows at sign-in (startup_windows.go): quietly in the tray, no window, no party, nothing
+	// opened. Only on Windows, where the tray keeps F1 Party reachable.
+	atSignIn := goruntime.GOOS == "windows" && hasStartupArg(os.Args[1:])
+	if atSignIn {
+		log.Printf("started at sign-in: in the tray")
+		windowHide.Store(true)
+	}
+	go startupRefresh() // the sign-in entry follows F1 Party when it was moved
 	cfg := loadConfig()
 	party := NewParty(cfg.Name, setupChoice(cfg.Setup))
 	measureParty = party
@@ -192,6 +200,7 @@ func main() {
 		Height:           660,
 		MinWidth:         680,
 		MinHeight:        480,
+		StartHidden:      atSignIn,
 		BackgroundColour: &options.RGBA{R: 15, G: 17, B: 21, A: 255},
 		AssetServer: &assetserver.Options{Handler: newHandler(party, func() { wruntime.Quit(appCtx) }, func(u string) { wruntime.BrowserOpenURL(appCtx, u) },
 			func(text string) error { return wruntime.ClipboardSetText(appCtx, text) }, hostAndInvite)},
@@ -209,6 +218,8 @@ func main() {
 				go joinArg(os.Args[1:])
 			case hasGroupArg(os.Args[1:]):
 				go func() { groupArg(os.Args[1:]); rejoinLast(party) }()
+			case atSignIn:
+				// no rejoining the last party at sign-in: that could open MultiViewer or host a party
 			default:
 				go rejoinLast(party)
 			}
@@ -226,6 +237,9 @@ func main() {
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "nl.jeremyklootwijk.f1party",
 			OnSecondInstanceLaunch: func(d options.SecondInstanceData) { // already running: bring it to the front
+				if hasStartupArg(d.Args) {
+					return // Windows' sign-in start while it already runs: stay as it is
+				}
 				show()
 				checkUpdateSoon() // started again: counts as starting, for the update check
 				checkAppVersionsSoon()
@@ -879,6 +893,18 @@ func writeJSON(w http.ResponseWriter, v any) {
 func hasGroupArg(args []string) bool {
 	for _, a := range args {
 		if groupToken(a) != "" || friendLinkToken(a) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// startupArg: the argument the sign-in entry starts F1 Party with (startup_windows.go).
+const startupArg = "--startup"
+
+func hasStartupArg(args []string) bool {
+	for _, a := range args {
+		if a == startupArg {
 			return true
 		}
 	}

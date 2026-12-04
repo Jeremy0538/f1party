@@ -1875,7 +1875,12 @@ async function openSettings(opts = {}) {
 				row("Name", text("name", c.name || "", { maxLength: 24, placeholder: "Name", style: "width:180px" })),
 				hint("Others see this name in the party and in invites.")),
 			profilePicGroup(c),
-			ownChannelGroup())],
+			ownChannelGroup(),
+			// Windows only: start quietly in the tray at sign-in, so reminders arrive without opening F1 Party
+			c.startupOK ? group("When you sign in",
+				check("startup", c.startup, "Start F1 Party when you sign in to Windows", "Starts quietly by the clock: no window, no MultiViewer, no party"),
+				hint("So your reminders arrive without opening F1 Party first."),
+				c.startup && c.startupBlocked ? hint("Windows has this switched off. Turn F1 Party on again in Task Manager, under Startup apps.") : null) : null)],
 		sync: ["Sync", el("div", {},
 			group("Following the host",
 				hint("In someone else's party, the host's stream is the one everyone watches."),
