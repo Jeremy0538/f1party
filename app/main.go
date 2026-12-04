@@ -59,6 +59,10 @@ func main() {
 	afterUpdate(os.Args[1:])
 	cfg := loadConfig()
 	party := NewParty(cfg.Name, setupChoice(cfg.Setup))
+	measureParty = party
+	if cfg.Measure {
+		measureSet(true)
+	}
 	go party.watchUpdates()
 	go party.watchPresence()
 	migrateTeams()
@@ -81,6 +85,7 @@ func main() {
 		if appCtx != nil {
 			wruntime.WindowShow(appCtx)
 			wruntime.WindowUnminimise(appCtx)
+			windowHide.Store(false)
 			wruntime.Show(appCtx)
 		}
 	}
@@ -192,6 +197,7 @@ func main() {
 			func(text string) error { return wruntime.ClipboardSetText(appCtx, text) }, hostAndInvite)},
 		OnStartup: func(ctx context.Context) {
 			appCtx = ctx
+			windowMinimised = func() bool { return wruntime.WindowIsMinimised(ctx) }
 			restartAfterUpdate = func() { markQuitting(); wruntime.Quit(appCtx) }
 			setupNotifications(ctx, show)
 			// opened again from the tray: look for updates then (F1 Party doesn't check on a timer)
@@ -211,11 +217,12 @@ func main() {
 		OnBeforeClose: func(ctx context.Context) bool {
 			if keepRunningOnClose() {
 				wruntime.WindowHide(ctx)
+				windowHide.Store(true)
 				return true
 			}
 			return false
 		},
-		OnShutdown: func(context.Context) { party.Quit(); stopTray(); taskbarRestore() },
+		OnShutdown: func(context.Context) { party.Quit(); stopTray(); taskbarRestore(); measureSet(false) },
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "nl.jeremyklootwijk.f1party",
 			OnSecondInstanceLaunch: func(d options.SecondInstanceData) { // already running: bring it to the front
@@ -786,6 +793,8 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 	})
 	// Settings (the gear at the top right).
 	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, settingsView()) })
+	// Measurement mode (measure.go): open the folder with the logs.
+	mux.HandleFunc("POST /api/measure/open", func(w http.ResponseWriter, r *http.Request) { replyErr(w, measureOpenFolder()) })
 	mux.HandleFunc("POST /api/settings", func(w http.ResponseWriter, r *http.Request) {
 		var raw map[string]any
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
@@ -948,6 +957,7 @@ type config struct {
 	Notify         string         `json:"notify,omitempty"`         // calendar notifications: "", "main" or "all"
 	NotifySessions []int          `json:"notifySessions,omitempty"` // single sessions with their bell on         // the party you were in, to rejoin after a restart
 	AutoSyncOff    bool           `json:"autoSyncOff,omitempty"`    // a guest only syncs on "Sync to host" (auto-sync is on by default)
+	Measure        bool           `json:"measure,omitempty"`        // Settings → System check → Record measurements (measure.go)
 	TestBuilds     bool           `json:"testBuilds,omitempty"`     // Settings → Updates → Get test builds (pre-releases from dev)
 	// Settings (the gear at the top right)
 	DesktopOff         bool              `json:"desktopOff,omitempty"`         // open on the desktop that happens to show

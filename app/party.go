@@ -127,6 +127,7 @@ type Party struct {
 	setupBusy  bool      // the Open button is starting MultiViewer and opening a setup: the guest loop waits
 	setupDone  string    // content id the Open button opened a setup for: the guest loop doesn't open it again
 	forceSync  bool      // guest: correct the drift now, whatever its size
+	forceWhy   string    // and what asked for it (measurement mode, measure.go)
 	loopDone   chan struct{} // closed when the last host or guest loop has stopped (a guest's: target latency put back)
 
 	id          string  // this app's member id
@@ -194,7 +195,7 @@ func (p *Party) Pause(paused, everyone bool) error {
 	case "guest":
 		p.hold, p.holdMV, p.holdAt = paused, false, time.Now()
 		if !paused {
-			p.forceSync = true
+			p.forceSync, p.forceWhy = true, "pause just for you ended"
 		}
 	}
 	return nil
@@ -230,7 +231,7 @@ func (p *Party) SetAutoSync(on bool) {
 	p.autoOff = !on
 	p.st.AutoSync = on
 	if on && p.st.Mode == "guest" {
-		p.forceSync = true // back on: catch up now
+		p.forceSync, p.forceWhy = true, "auto-sync back on" // back on: catch up now
 	}
 	p.mu.Unlock()
 }
@@ -283,7 +284,7 @@ func (p *Party) SyncNow() error {
 	p.mu.Lock()
 	guest := p.st.Mode == "guest"
 	if guest {
-		p.forceSync = true
+		p.forceSync, p.forceWhy = true, "sync to host"
 	}
 	p.mu.Unlock()
 	if guest {
@@ -348,6 +349,13 @@ func (p *Party) Start(mode, code, name string) {
 	}
 	p.mu.Unlock()
 	go p.connLoop(ctx, mode, code, name)
+	go func() { // measurement mode: a header with the role and the members, once they are known
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+			measurePartyStarted()
+		}
+	}()
 	if mode == "host" {
 		go p.hostLoop(ctx)
 	} else {
@@ -712,6 +720,7 @@ func (p *Party) hostLoop(ctx context.Context) {
 				catchUp := held.Time + (at-held.At)/1000
 				held = nil
 				_ = playerSeek(feed.ID, catchUp+0.3)
+				measureCorrection("seek", "host's pause just for them ended", catchUp+0.3-tm, fs.Live, map[string]any{"host": true})
 				fs.Time, fs.Paused = catchUp, false
 			}
 
@@ -775,6 +784,7 @@ func (p *Party) hostLoop(ctx context.Context) {
 			changed = math.Abs(fs.Time-expected) > 0.5
 		}
 		if changed || time.Since(lastSentAt) >= time.Second {
+			measureHostEvent(lastSent, fs)
 			p.send(fs)
 			lastSent, lastSentAt = fs, time.Now()
 		}
@@ -833,6 +843,8 @@ func (p *Party) guestLoop(ctx context.Context) {
 		debugWait   time.Time // waiting since then for MultiViewer's debug port, to open the setup
 		debugFor    string    // the session that wait is for
 		loggedAt    time.Time
+		gm          guestMeasure // measurement mode: the gap every second and the corrections (measure.go)
+		laterWhy    string
 	)
 	// the previous loop finishes first (a guest's puts its target latency back, so this one doesn't take
 	// that as the original)
@@ -846,10 +858,10 @@ func (p *Party) guestLoop(ctx context.Context) {
 		close(done)
 	}()
 	// keepForce: a Sync to host that couldn't be done this tick is done on the next one
-	keepForce := func(force bool) {
+	keepForce := func(force bool, why string) {
 		if force {
 			p.mu.Lock()
-			p.forceSync = true
+			p.forceSync, p.forceWhy = true, why
 			p.mu.Unlock()
 		}
 	}
@@ -875,11 +887,14 @@ func (p *Party) guestLoop(ctx context.Context) {
 		}
 		status := ""
 		var drift *float64
+		var mLive, mTrack, mPaused bool // for the measurement log: what this tick saw
+		mAuto := true
 		p.mu.Lock()
 		req := p.req
 		p.mu.Unlock()
 		report := func() {
 			p.set(func(s *Status) { s.Status = status; s.Drift = drift })
+			gm.tick(status, drift, mLive, mTrack, mPaused, mAuto)
 			// the log: every change of status, and every 30 s where the guest is
 			if k := statusKind(status); k != loggedKind || time.Since(loggedAt) > 30*time.Second {
 				ds := "no gap"
@@ -952,6 +967,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 		p.mu.Lock()
 		host, hostWhen, online, connected, setup := p.host, p.hostWhen, p.st.HostOnline, p.st.Connected, p.setup
 		force := p.forceSync // cleared once this tick gets to the sync itself (kept while not connected or loading)
+		why := p.forceWhy    // what asked for it (measurement mode)
 		p.mu.Unlock()
 		setup = effectiveSetup(setup)
 		now, clockOK := p.relayNow()
@@ -1045,7 +1061,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 				continue
 			}
 			pluginUntil = time.Time{}
-			force = true
+			force, why = true, "Stream Deck opened the session"
 		}
 		if force && setup == setupStreamDeck {
 			// the replay's time changes with the sync, and with it who the best of the rest are
@@ -1130,8 +1146,10 @@ func (p *Party) guestLoop(ctx context.Context) {
 		// Paused just for you: leave your stream alone. Played again in MultiViewer: catch up with the party.
 		p.mu.Lock()
 		hold, auto := p.hold, !p.autoOff
+		mAuto, mPaused = auto, feed.State.Paused
 		if hold && p.holdMV && !feed.State.Paused && time.Since(p.holdAt) > 1500*time.Millisecond {
 			p.hold, p.holdMV, hold, force = false, false, false, true
+			why = "played again after pausing just for you"
 			prevAt = time.Time{}
 		}
 		p.mu.Unlock()
@@ -1164,6 +1182,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 				}
 			case math.Abs(local-expected) > 3:
 				force, skipNoteUntil = true, time.Now().Add(4*time.Second)
+				why = "own skip taken back"
 			}
 		}
 		prevLocal, prevAt, prevPaused, prevHostPaused, prevFeed = local, time.Now(), feed.State.Paused, host.Paused, feed.ID
@@ -1176,7 +1195,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 		// The host asked everyone to sync to them now.
 		if host.Resync != resyncSeen {
 			if resyncSeen >= 0 {
-				force = true
+				force, why = true, "host synced everyone"
 			}
 			resyncSeen = host.Resync
 		}
@@ -1192,6 +1211,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 				}
 				if math.Abs(local-h.Time) > tolerance && time.Now().After(settleUntil) {
 					_ = playerSeek(feed.ID, h.Time)
+					measureCorrection("seek", "start together", h.Time-local, false, nil)
 					settleUntil = time.Now().Add(seekSettle)
 				}
 				left := (h.CountdownAt - now) / 1000
@@ -1202,6 +1222,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 			case startedFor != h.CountdownAt && now < h.CountdownAt+3000:
 				startedFor = h.CountdownAt
 				_ = playerPause(feed.ID, false)
+				measureCorrection("play", "start together", 0, false, nil)
 				mirroredAt = time.Now()
 				settleUntil, pendingSync, measureLead = time.Now().Add(seekSettle), true, false
 			}
@@ -1214,7 +1235,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 		host = &h
 		if force {
 			p.mu.Lock()
-			p.forceSync = false
+			p.forceSync, p.forceWhy = false, ""
 			p.mu.Unlock()
 		}
 
@@ -1223,6 +1244,8 @@ func (p *Party) guestLoop(ctx context.Context) {
 			target += (now - host.At) / 1000
 		}
 		d := local - target
+		autoWhy := gm.hostMoved(target, host.Paused) // measurement mode: why an automatic correction comes
+		gm.seen(target, host.Paused)
 		// Live: player positions differ per computer, so compare the real-world time on screen instead.
 		liveTrack := false
 		if host.Live && host.Track > 0 {
@@ -1253,25 +1276,41 @@ func (p *Party) guestLoop(ctx context.Context) {
 				}
 			}
 		}
+		mLive, mTrack = host.Live || feed.State.Live, liveTrack
 		if !host.Live || liveTrack {
 			drift = &d // live without timing: positions differ per computer, so no number rather than a wrong one
 		}
 
 		if syncLater && (!latencyBusy || !liveTrack || !latencyOK) {
-			force, syncLater = true, false
+			force, syncLater, why = true, false, laterWhy
+		}
+		corrWhy := autoWhy // why a correction this tick comes: asked for (Sync key…), or the host / the gap
+		if force {
+			corrWhy = why
+			if corrWhy == "" {
+				corrWhy = "sync to host"
+			}
 		}
 		// mirror pause / play (not while a live hold is pausing us on purpose)
 		// (auto-sync off: only "Sync to host" does it)
 		if (auto || force) && feed.State.Paused != host.Paused {
 			pauseAll(ps, host.ContentID, host.Paused)
 			mirroredAt, prevPaused = time.Now(), host.Paused
+			how, mwhy := "play", "host played"
+			if host.Paused {
+				how, mwhy = "pause", "host paused"
+			}
+			if force {
+				mwhy = corrWhy
+			}
+			measureCorrection(how, mwhy, 0, host.Live || feed.State.Live, nil)
 		}
 
 		live := host.Live || feed.State.Live
 		// a Sync to host while MultiViewer still moves to our last target: kept until it is there (taken up
 		// again before the pause/play mirror above, so that one runs with it)
 		if live && liveTrack && latencyOK && force && latencyBusy {
-			force, syncLater = false, true
+			force, syncLater, laterWhy = false, true, corrWhy
 		}
 		switch {
 		case ((force && math.Abs(d) > liveTol/2) || (auto && math.Abs(d) > liveTol && time.Now().After(settleUntil) && !pendingSync)) &&
@@ -1282,7 +1321,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 			cur, err := mvTargetLatency()
 			if err != nil {
 				latencyOK = false // no debug port: seek instead (below, next tick)
-				keepForce(force)
+				keepForce(force, corrWhy)
 				status = "Syncing…"
 				break
 			}
@@ -1292,7 +1331,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 			set, err := mvSetTargetLatency(cur + d)
 			if err != nil {
 				latencyOK = false
-				keepForce(force)
+				keepForce(force, corrWhy)
 				status = "Syncing…"
 				break
 			}
@@ -1303,6 +1342,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 			}
 			// MultiViewer slows down or speeds up (a step over 10 s: seeks) until it is there; watch our own
 			// latency until it stops changing before measuring again (the target already holds the new value)
+			measureCorrection("latency", corrWhy, cur-set, true, map[string]any{"gap": round2(d), "from": round2(cur), "to": round2(set)})
 			latencyBusy, effSteady, effAt, latencyCap = true, 0, time.Time{}, time.Now().Add(4*time.Minute)
 			settleUntil, pendingSync, measureLead = time.Now().Add(3*time.Second), false, false
 			log.Printf("live: %.1f s off the host, target latency %.1f -> %.1f s", d, cur, set)
@@ -1317,12 +1357,14 @@ func (p *Party) guestLoop(ctx context.Context) {
 			if err := playerSeekBy(feed.ID, rel); err != nil {
 				status = "Seek failed: " + err.Error()
 			} else {
+				measureCorrection("seekBy", corrWhy, rel, true, map[string]any{"gap": round2(d)})
 				settleUntil, pendingSync, measureLead = time.Now().Add(seekSettle), true, !force
 				status = "Syncing…"
 			}
 		case force && live:
 			// live without timing: can't be compared exactly, just take the onboards along
 			_ = playerSync(feed.ID)
+			measureCorrection("onboards", corrWhy, 0, true, nil)
 			status = "In sync (live)"
 		case force:
 			seekTo := target
@@ -1332,6 +1374,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 			if err := playerSeek(feed.ID, math.Max(0, seekTo)); err != nil {
 				status = "Seek failed: " + err.Error()
 			} else {
+				measureCorrection("seek", corrWhy, math.Max(0, seekTo)-local, false, map[string]any{"gap": round2(d), "lead": round2(lead)})
 				settleUntil, pendingSync, measureLead = time.Now().Add(seekSettle), true, false
 				status = "Syncing…"
 			}
@@ -1343,6 +1386,9 @@ func (p *Party) guestLoop(ctx context.Context) {
 			_ = playerSync(feed.ID)
 			if measureLead && !host.Paused {
 				lead = math.Max(0, math.Min(2, lead-d*0.7))
+			}
+			if measureOn.Load() { // where the seek landed: shows whether it overshoots (back and forth)
+				measure(map[string]any{"t": "settled", "gap": round2(d), "lead": round2(lead)})
 			}
 			measureLead = false
 			status = "In sync"
@@ -1364,6 +1410,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 			if err := playerSeek(feed.ID, math.Max(0, seekTo)); err != nil {
 				status = "Seek failed: " + err.Error()
 			} else {
+				measureCorrection("seek", corrWhy, math.Max(0, seekTo)-local, false, map[string]any{"gap": round2(d), "lead": round2(lead)})
 				settleUntil, pendingSync, measureLead = time.Now().Add(seekSettle), true, true
 				status = "Syncing…"
 			}
@@ -1379,6 +1426,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 					}
 					if ot, ok := o.Time(); ok && math.Abs(ot-local) > 1 {
 						_ = playerSync(feed.ID)
+						measureCorrection("onboards", "onboards drifted", 0, false, map[string]any{"onboardGap": round2(ot - local)})
 						settleUntil = time.Now().Add(seekSettle)
 						break
 					}

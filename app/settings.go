@@ -41,6 +41,8 @@ func settingsView() map[string]any {
 		"battleMax1": bm1, "battleMax2": bm2,
 		// Close F1
 		"closeMv": !c.CloseMVOff, "closeUf1": !c.CloseUf1Off, "closeDesktop": c.CloseDesktop,
+		// System check
+		"measure": c.Measure, "measureInfo": measureInfo(),
 	}
 	if settingsExtra != nil {
 		settingsExtra(v)
@@ -82,6 +84,7 @@ type settingsIn struct {
 	CloseMv       *bool
 	CloseUf1      *bool
 	CloseDesktop  *bool
+	Measure       *bool
 }
 
 func clip(s string, n int) string {
@@ -183,6 +186,7 @@ func applySettings(in settingsIn, party *Party) {
 		set(&c.CloseMVOff, in.CloseMv, true)
 		set(&c.CloseUf1Off, in.CloseUf1, true)
 		set(&c.CloseDesktop, in.CloseDesktop, false)
+		set(&c.Measure, in.Measure, false)
 	})
 	if taskbarOff {
 		taskbarRestore() // switched off: put back what F1 Party changed
@@ -195,5 +199,8 @@ func applySettings(in settingsIn, party *Party) {
 	}
 	if in.FitTiming != nil {
 		go fitLiveTiming(*in.FitTiming)
+	}
+	if in.Measure != nil {
+		measureSet(*in.Measure)
 	}
 }

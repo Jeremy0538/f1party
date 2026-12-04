@@ -989,6 +989,19 @@ function checkTab(group, hint) {
 		hint("Looks whether everything F1 Party uses is there and answers. It only looks: nothing is started, closed or sent, and your stream keeps playing."),
 		go, list, when));
 }
+// Measurement mode (#34): a log of the sync and the load on this computer only, to tune sync and load later.
+function measureGroup(c, { check, group, hint }) {
+	const m = c.measureInfo || {};
+	const now = el("p", { className: "hint sethint", style: "margin:6px 0 0" });
+	if (m.on && m.file) now.textContent = "Recording now: " + m.file + " (" + m.kb + " KB" + (m.full ? ", full" : "") + ")";
+	const open = btn("Open the log folder", m.dir || "", async () => {
+		try { await post("/api/measure/open"); } catch (e) { now.textContent = e.message || "Couldn't open the folder"; }
+	});
+	return group("Measurements",
+		check("measure", c.measure, "Record measurements", "Off by default. Takes effect when you click Save"),
+		hint("While on, F1 Party writes a small log on this computer: how far you are from the host, every correction, and how much it asks of your computer. Nothing is sent anywhere. Logs are removed after 14 days."),
+		open, now);
+}
 function updatesTab(group, hint) {
 	const cur = el("b", { textContent: $("ver").textContent || "" });
 	const res = el("p", { className: "hint sethint", style: "margin:10px 0 0" });
@@ -2069,7 +2082,7 @@ async function openSettings(opts = {}) {
 			desk ? check("closeDesktop", c.closeDesktop, win ? "The F1 desktop" : "The F1 workspace", win ? "Anything else still on it moves to the desktop next to it" : "Anything else still on it moves back to the workspace you came from") : null));
 	tabs.updates[1] = updatesTab(group, hint);
 	tabs.downloads[1] = downloadsTab(group, hint);
-	tabs.check[1] = checkTab(group, hint);
+	tabs.check[1] = el("div", {}, checkTab(group, hint), measureGroup(c, { check, group, hint }));
 	// The menu on the left: one subject per item, Updates apart at the bottom.
 	const bar = el("nav", { className: "setnav", role: "tablist" }), pane = el("div", { className: "setpane" });
 	const show = (k) => { setTab = k; for (const b of bar.querySelectorAll("button")) b.setAttribute("aria-selected", String(b.dataset.k === k));
