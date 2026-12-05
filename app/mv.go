@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const mvURL = "http://localhost:10101/api/graphql"
+var mvURL = "http://localhost:10101/api/graphql"
 
 var mvClient = &http.Client{Timeout: 4 * time.Second}
 

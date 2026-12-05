@@ -10,6 +10,13 @@ import (
 
 type hueFlag int
 
+// finishFlash: how long the lights flash for the chequered flag, in every session (like Ultimate F1 Viewer's
+// own short flash). Never longer than 10 s, also when the lights can't be put back at once.
+const (
+	finishFlash = 8 * time.Second
+	finishMax   = 10 * time.Second
+)
+
 const (
 	hueGreen hueFlag = iota
 	hueYellow
@@ -71,7 +78,7 @@ var hueFlags struct {
 	scene                        *hueScene
 	current                      hueFlag
 	until, lastFinish, lastPulse time.Time
-	dim, untilIn                 bool
+	dim                          bool
 	seen                         int
 	session                      string
 }
@@ -109,45 +116,54 @@ func startFlags() {
 		go func() {
 			t := time.NewTicker(200 * time.Millisecond)
 			defer t.Stop()
-			next := time.Time{}
 			for now := range t.C {
-				hueFlags.Lock()
-				s := loadHue()
-				if hueStopped.Load() || !s.Enabled || s.BridgeIP == "" || s.AppKey == "" {
-					_ = hueRestore()
-					hueFlags.seen = -1
-					hueFlags.Unlock()
-					continue
-				}
-				if hueFlags.scene != nil && (hueFlags.scene.settings.BridgeIP != s.BridgeIP || hueFlags.scene.settings.AppKey != s.AppKey || hueFlags.scene.settings.Group != s.Group) {
-					if hueRestore() != nil {
-						hueFlags.Unlock()
-						continue
-					}
-				}
-				if !hueFlags.until.IsZero() && !now.Before(hueFlags.until) {
-					_ = hueRestore()
-				}
-				if now.After(next) {
-					huePoll(s, now)
-					next = now.Add(time.Second)
-				}
-				if hueFlags.scene != nil {
-					f := hueFlags.current
-					period := 800 * time.Millisecond
-					if f == hueChequered {
-						period = 1100 * time.Millisecond
-					}
-					if (f == hueChequered || f == hueVSC && s.VscPulse) && now.Sub(hueFlags.lastPulse) >= period {
-						hueFlags.dim = !hueFlags.dim
-						_ = hueFlags.scene.set(hueColour(f, hueFlags.dim))
-						hueFlags.lastPulse = now
-					}
-				}
-				hueFlags.Unlock()
+				hueTick(now)
 			}
 		}()
 	})
+}
+
+// hueNextPoll: when the flags loop next reads MultiViewer's timing (once a second).
+var hueNextPoll time.Time
+
+// hueTick: one step of the flags loop (every 200 ms): read the timing once a second, put the lights back when
+// a flag is over, and pulse the chequered flag and the VSC.
+func hueTick(now time.Time) {
+	hueFlags.Lock()
+	defer hueFlags.Unlock()
+	s := loadHue()
+	if hueStopped.Load() || !s.Enabled || s.BridgeIP == "" || s.AppKey == "" {
+		_ = hueRestore()
+		hueFlags.seen = -1
+		return
+	}
+	if hueFlags.scene != nil && (hueFlags.scene.settings.BridgeIP != s.BridgeIP || hueFlags.scene.settings.AppKey != s.AppKey || hueFlags.scene.settings.Group != s.Group) {
+		if hueRestore() != nil {
+			return
+		}
+	}
+	if !hueFlags.until.IsZero() && !now.Before(hueFlags.until) {
+		if hueRestore() != nil && hueFlags.current == hueChequered && now.Sub(hueFlags.lastFinish) >= finishMax {
+			// the lights can't be put back right now (bridge busy): at least stop flashing
+			hueFlags.current = hueGreen
+		}
+	}
+	if now.After(hueNextPoll) {
+		huePoll(s, now)
+		hueNextPoll = now.Add(time.Second)
+	}
+	if hueFlags.scene != nil {
+		f := hueFlags.current
+		period := 800 * time.Millisecond
+		if f == hueChequered {
+			period = 1100 * time.Millisecond
+		}
+		if (f == hueChequered || f == hueVSC && s.VscPulse) && now.Sub(hueFlags.lastPulse) >= period {
+			hueFlags.dim = !hueFlags.dim
+			_ = hueFlags.scene.set(hueColour(f, hueFlags.dim))
+			hueFlags.lastPulse = now
+		}
+	}
 }
 
 type hueTiming struct {
@@ -158,9 +174,6 @@ type hueTiming struct {
 		Key        any
 	}
 	RaceControlMessages struct{ Messages any }
-	TimingData          struct {
-		Lines map[string]struct{ InPit, Retired, Stopped bool }
-	}
 }
 
 func hueFinishCount(v any) int {
@@ -186,7 +199,7 @@ func hueFinishCount(v any) int {
 }
 func huePoll(s HueSettings, now time.Time) {
 	var out struct{ F1LiveTimingState *hueTiming }
-	if gql("{ f1LiveTimingState { TrackStatus SessionStatus SessionInfo RaceControlMessages TimingData } }", nil, &out) != nil {
+	if gql("{ f1LiveTimingState { TrackStatus SessionStatus SessionInfo RaceControlMessages } }", nil, &out) != nil {
 		_ = hueRestore() // MultiViewer closed: the lights back as they were
 		return
 	}
@@ -213,12 +226,7 @@ func huePoll(s HueSettings, now time.Time) {
 		if s.ShowChequered && now.Sub(hueFlags.lastFinish) >= 5*time.Minute {
 			f = hueChequered
 			hueFlags.lastFinish = now
-			hueFlags.untilIn = t.SessionInfo.Type != "Race"
-			duration := 12 * time.Second
-			if hueFlags.untilIn {
-				duration = 5 * time.Minute
-			}
-			hueFlags.until = now.Add(duration)
+			hueFlags.until = now.Add(finishFlash)
 		}
 	}
 	if t.SessionStatus.Status == "Finalised" {
@@ -226,14 +234,7 @@ func huePoll(s HueSettings, now time.Time) {
 		return
 	}
 	if hueFlags.current == hueChequered {
-		all := len(t.TimingData.Lines) > 0
-		for _, l := range t.TimingData.Lines {
-			all = all && (l.InPit || l.Retired || l.Stopped)
-		}
-		if hueFlags.untilIn && all {
-			_ = hueRestore()
-		}
-		return
+		return // flashes until finishFlash is over (the ticker puts the lights back)
 	}
 	if t.SessionStatus.Status == "Finalised" || t.SessionStatus.Status == "Ends" {
 		_ = hueRestore()
