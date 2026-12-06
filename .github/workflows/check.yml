@@ -1,9 +1,12 @@
 # Checks every pull request before it's merged: the tests pass and the app builds on Windows and Linux.
 # Nothing is released here; releasing happens in build.yml after the merge to master.
+# Only once CodeRabbit's review is done: the pull request gets the label "ready" (CLAUDE.md, Branches); from
+# then on every push is checked. Before that, fix-and-push rounds with CodeRabbit don't build the app each time.
 name: Check
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths-ignore: ["docs/**", "**.md"]
   workflow_dispatch:
 
@@ -20,6 +23,7 @@ env:
 jobs:
   app:
     name: App (${{ matrix.name }})
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'ready')
     strategy:
       fail-fast: false
       matrix:

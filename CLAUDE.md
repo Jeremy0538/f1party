@@ -114,6 +114,11 @@ Three levels, each one a step closer to your friends:
   still running gets no review ("Review failed: the pull request is closed"). Check each of its points
   against the code, fix the real ones on your branch, answer it in the pull request, and merge only when
   every point is fixed or answered.
+- The app checks (tests and a build on Windows and Linux) run on a pull request only once it has the label
+  `ready`. Add it when CodeRabbit is done and every point is fixed or answered (`gh pr edit <n> --add-label
+  ready`), then merge when the checks pass. Run `go vet` and `go test` yourself before every push.
+- Review rounds: fix real bugs that CodeRabbit finds. A new round of edge cases on code that was just fixed
+  is answered in the pull request, not fixed again and again; after two rounds, only fix what is clearly a bug.
 - Only when CodeRabbit is down or does not review at all may the repo owner allow a merge without it. Say so
   in the pull request.
 - GitHub enforces this on master (branch protection, admins included): a push to master is refused, and a
