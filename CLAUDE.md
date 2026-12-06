@@ -116,6 +116,8 @@ Three levels, each one a step closer to your friends:
   every point is fixed or answered.
 - Only when CodeRabbit is down or does not review at all may the repo owner allow a merge without it. Say so
   in the pull request.
+- GitHub enforces this on master (branch protection, admins included): a push to master is refused, and a
+  pull request into master can only be merged once the CodeRabbit check has passed.
 - The relay deploys itself with the branch (see Releases and deploy): dev -> test relay, master -> live relay.
   Relay changes must keep older apps working, because a release only follows later.
 
