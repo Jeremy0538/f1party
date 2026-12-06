@@ -853,7 +853,8 @@ func (p *Party) guestLoop(ctx context.Context) {
 		liveOverSince time.Time    // the gap has been over liveDrift since then (zero: it isn't)
 		liveLastCorr  time.Time    // last latency correction
 		liveVerify    bool         // check, once MultiViewer is there, that the gap moved with that correction
-		liveStepGap   float64      // the gap that correction was for
+		liveGapBefore float64      // the gap that correction was for
+		liveStep      float64      // the step MultiViewer took (at its limit it can be less than the gap)
 		liveBlind     bool         // it didn't: the timing clock can't see small steps, so none until an event
 		wasBusy       bool
 		wasTrack      bool // the gap could be measured last tick (its first measurement counts as an event)
@@ -1265,7 +1266,8 @@ func (p *Party) guestLoop(ctx context.Context) {
 		d := local - target
 		autoWhy := gm.hostMoved(target, host.Paused) // why an automatic correction comes (also for measurement mode)
 		if autoWhy != "gap too big" || force { // the host paused, played or skipped, or a Sync to host
-			liveEventAt, liveBlind, liveOverSince = time.Now(), false, time.Time{}
+			// a new situation: a correction still being checked was for the old one
+			liveEventAt, liveBlind, liveOverSince, liveVerify = time.Now(), false, time.Time{}, false
 		}
 		gm.seen(target, host.Paused)
 		// Live: player positions differ per computer, so compare the real-world time on screen instead.
@@ -1304,15 +1306,15 @@ func (p *Party) guestLoop(ctx context.Context) {
 		wasTrack = liveTrack
 		if liveTrack {
 			if wasBusy && !latencyBusy && liveVerify {
-				// MultiViewer is at the new target: the gap should have moved by about the step (to near 0). If it
+				// MultiViewer is at the new target: the gap should have moved by about the step. If it
 				// barely moved, the measurement doesn't follow small steps: correcting again would only push the
 				// stream further away (latency 44 -> 16 s in 1 s steps while the gap stayed at -1 s, 2026-12-06).
 				liveVerify = false
-				if math.Abs(liveStepGap) < liveJump && math.Abs(d-liveStepGap) < math.Abs(liveStepGap)/2 {
+				if moved := liveGapBefore - d; math.Abs(liveStep) < liveJump && math.Abs(moved) < math.Abs(liveStep)/2 {
 					liveBlind = true
-					log.Printf("live: the gap stayed at %.1f s after a %.1f s step: no more small corrections until the host moves", d, liveStepGap)
+					log.Printf("live: the gap went %.1f -> %.1f s after a %.1f s step: no more small corrections until the host moves", liveGapBefore, d, liveStep)
 					if measureOn.Load() {
-						measure(map[string]any{"t": "blind", "gap": round2(d), "step": round2(liveStepGap)})
+						measure(map[string]any{"t": "blind", "gap": round2(d), "before": round2(liveGapBefore), "step": round2(liveStep)})
 					}
 				}
 			}
@@ -1333,7 +1335,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 			case time.Since(liveEventAt) < liveEventFor && !liveBlind:
 				return true // just joined, or the host moved: line up exactly
 			case ad >= liveJump:
-				return time.Since(liveLastCorr) >= liveEventFor // a rebuffer or restarted stream: at once
+				return true // a rebuffer or restarted stream: at once (the previous correction is done: !latencyBusy)
 			case liveBlind || liveOverSince.IsZero():
 				return false
 			}
@@ -1407,7 +1409,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 			// latency until it stops changing before measuring again (the target already holds the new value)
 			measureCorrection("latency", corrWhy, cur-set, true, map[string]any{"gap": round2(d), "from": round2(cur), "to": round2(set)})
 			latencyBusy, effSteady, effAt, latencyCap = true, 0, time.Time{}, time.Now().Add(4*time.Minute)
-			liveLastCorr, liveVerify, liveStepGap, liveOverSince = time.Now(), true, d, time.Time{}
+			liveLastCorr, liveVerify, liveGapBefore, liveStep, liveOverSince = time.Now(), true, d, set-cur, time.Time{}
 			settleUntil, pendingSync, measureLead = time.Now().Add(3*time.Second), false, false
 			log.Printf("live: %.1f s off the host, target latency %.1f -> %.1f s", d, cur, set)
 			status = fmt.Sprintf("Syncing… (target latency %.1f s)", set)

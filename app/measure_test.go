@@ -148,3 +148,12 @@ func TestProcTreeCPU(t *testing.T) {
 		t.Fatalf("no reading: %+v", c)
 	}
 }
+
+// A process that ends between two samples must not make the CPU of the rest negative (PR #39 review).
+func TestCPUSinceProcessEnds(t *testing.T) {
+	prev := map[int]time.Duration{1: 120 * time.Second, 2: 5 * time.Second}
+	now := map[int]time.Duration{2: 6 * time.Second, 3: 2 * time.Second} // 1 ended, 3 is new
+	if got := cpuSince(now, prev); got != 3*time.Second {
+		t.Fatalf("cpuSince = %v, want 3s", got)
+	}
+}

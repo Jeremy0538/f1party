@@ -88,15 +88,7 @@ func procTreeCPU() procCPU {
 			continue
 		}
 		if c, m, ok := procStats(pid); ok {
-			if webview[pid] {
-				out.children += c
-				out.memChildren += m
-				out.nChildren++
-			} else { // a program F1 Party started (MultiViewer and its processes)
-				out.apps += c
-				out.memApps += m
-				out.nApps++
-			}
+			out.add(int(pid), webview[pid], c, m) // else: a program F1 Party started (MultiViewer and its processes)
 		}
 	}
 	return out

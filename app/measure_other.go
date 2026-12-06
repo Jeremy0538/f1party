@@ -77,16 +77,9 @@ func procTreeCPU() procCPU {
 		for p != 0 && p != self && seen < 6 {
 			p, seen = all[p].ppid, seen+1
 		}
-		switch {
-		case p != self || pid == self:
-		case strings.HasPrefix(in.name, "WebKit"): // the window's WebKitGTK processes (web, network, GPU)
-			out.children += in.cpu
-			out.memChildren += in.mem
-			out.nChildren++
-		default: // a program F1 Party started: MultiViewer
-			out.apps += in.cpu
-			out.memApps += in.mem
-			out.nApps++
+		if p == self && pid != self {
+			// the window's WebKitGTK processes (web, network, GPU), or a program F1 Party started (MultiViewer)
+			out.add(pid, strings.HasPrefix(in.name, "WebKit"), in.cpu, in.mem)
 		}
 	}
 	return out

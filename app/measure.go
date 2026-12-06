@@ -171,8 +171,8 @@ func (m *measureLog) sampler(stop chan struct{}) {
 		if cpu.ok && prevCPU.ok {
 			// percent of one core; per process group: F1 Party itself and its WebView (renderer, GPU…)
 			v["cpuPct"] = round2((cpu.self - prevCPU.self).Seconds() / secs * 100)
-			v["cpuWebviewPct"] = round2((cpu.children - prevCPU.children).Seconds() / secs * 100)
-			v["cpuStartedAppsPct"] = round2((cpu.apps - prevCPU.apps).Seconds() / secs * 100)
+			v["cpuWebviewPct"] = round2(cpuSince(cpu.childCPU, prevCPU.childCPU).Seconds() / secs * 100)
+			v["cpuStartedAppsPct"] = round2(cpuSince(cpu.appCPU, prevCPU.appCPU).Seconds() / secs * 100)
 		}
 		if cpu.ok {
 			v["memMB"], v["memWebviewMB"], v["webviewProcs"] = round2(cpu.memSelf/(1<<20)), round2(cpu.memChildren/(1<<20)), cpu.nChildren
@@ -424,4 +424,36 @@ type procCPU struct {
 	apps    time.Duration
 	memApps float64
 	nApps   int
+	// lifetime CPU per process id, so a sample counts only what each process used since the last one (a
+	// process that ends would otherwise take its whole lifetime off the total)
+	childCPU, appCPU map[int]time.Duration
+}
+
+// add counts one process: in the WebView group or the started programs.
+func (c *procCPU) add(pid int, webview bool, cpu time.Duration, mem float64) {
+	if c.childCPU == nil {
+		c.childCPU, c.appCPU = map[int]time.Duration{}, map[int]time.Duration{}
+	}
+	if webview {
+		c.children += cpu
+		c.memChildren += mem
+		c.nChildren++
+		c.childCPU[pid] = cpu
+	} else {
+		c.apps += cpu
+		c.memApps += mem
+		c.nApps++
+		c.appCPU[pid] = cpu
+	}
+}
+
+// cpuSince: CPU the processes in now used since prev (a new process: all of it; one that ended: not counted).
+func cpuSince(now, prev map[int]time.Duration) time.Duration {
+	var sum time.Duration
+	for pid, c := range now {
+		if d := c - prev[pid]; d > 0 {
+			sum += d
+		}
+	}
+	return sum
 }
