@@ -56,7 +56,7 @@ func procStats(pid uint32) (time.Duration, float64, bool) {
 	return ft(k) + ft(u), mem, true
 }
 
-// procTreeCPU: F1 Party itself, and all processes it started (and theirs): its WebView.
+// procTreeCPU: F1 Party itself, its WebView2 (msedgewebview2.exe), and the other programs it started.
 func procTreeCPU() procCPU {
 	self := uint32(os.Getpid())
 	var out procCPU
@@ -71,10 +71,12 @@ func procTreeCPU() procCPU {
 	}
 	defer windows.CloseHandle(snap)
 	parent := map[uint32]uint32{}
+	webview := map[uint32]bool{} // msedgewebview2.exe: the window's WebView2; anything else: a started program
 	var e windows.ProcessEntry32
 	e.Size = uint32(unsafe.Sizeof(e))
 	for err := windows.Process32First(snap, &e); err == nil; err = windows.Process32Next(snap, &e) {
 		parent[e.ProcessID] = e.ParentProcessID
+		webview[e.ProcessID] = strings.EqualFold(windows.UTF16ToString(e.ExeFile[:]), "msedgewebview2.exe")
 	}
 	for pid := range parent {
 		// a descendant of F1 Party (at most a few levels: WebView2's browser process and its children)
@@ -86,9 +88,15 @@ func procTreeCPU() procCPU {
 			continue
 		}
 		if c, m, ok := procStats(pid); ok {
-			out.children += c
-			out.memChildren += m
-			out.nChildren++
+			if webview[pid] {
+				out.children += c
+				out.memChildren += m
+				out.nChildren++
+			} else { // a program F1 Party started (MultiViewer and its processes)
+				out.apps += c
+				out.memApps += m
+				out.nApps++
+			}
 		}
 	}
 	return out

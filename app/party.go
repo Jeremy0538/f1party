@@ -795,7 +795,17 @@ func (p *Party) hostLoop(ctx context.Context) {
 
 const (
 	tolerance   = 0.30 // seconds of drift we accept before correcting (replays)
-	liveTol     = 0.50 // live: seconds of drift we accept before correcting
+	liveTol     = 0.50 // live: how close a correction aims, right after joining or the host moving
+	// Live, while nothing happens: MultiViewer holds both streams at their target latency, so they don't drift
+	// apart on their own; the gap measured between them is noisy (its timing clock updates every ~20 s, and
+	// computers' clocks differ by a second or so). So once in sync it is left alone: only a gap over liveDrift
+	// that lasts liveDriftFor is corrected, at most once per liveCorrEvery; a gap of liveJump or more (a
+	// rebuffer, a restarted stream) at once.
+	liveDrift     = 3.0
+	liveDriftFor  = time.Minute
+	liveCorrEvery = 2 * time.Minute
+	liveJump      = 10.0
+	liveEventFor  = 30 * time.Second // after joining or a host pause/play/skip: corrected to liveTol for this long
 	seekSettle  = 2500 * time.Millisecond
 	createRetry = 8 * time.Second
 )
@@ -838,6 +848,15 @@ func (p *Party) guestLoop(ctx context.Context) {
 		effSteady   int
 		latencyCap  time.Time // give up waiting for it then
 		syncLater   bool      // a Sync to host came while it was still moving: done once it is there
+		// live: correct on events, then leave it running (see liveDrift)
+		liveEventAt   = time.Now() // joined, or the host paused/played/skipped: an exact correction may follow
+		liveOverSince time.Time    // the gap has been over liveDrift since then (zero: it isn't)
+		liveLastCorr  time.Time    // last latency correction
+		liveVerify    bool         // check, once MultiViewer is there, that the gap moved with that correction
+		liveStepGap   float64      // the gap that correction was for
+		liveBlind     bool         // it didn't: the timing clock can't see small steps, so none until an event
+		wasBusy       bool
+		wasTrack      bool // the gap could be measured last tick (its first measurement counts as an event)
 		loggedKind  string    // the status last written to the log (see report), and when
 		setupAt     time.Time // the chosen setup was opened (for setupFor): its streams may take a while
 		debugWait   time.Time // waiting since then for MultiViewer's debug port, to open the setup
@@ -1244,7 +1263,10 @@ func (p *Party) guestLoop(ctx context.Context) {
 			target += (now - host.At) / 1000
 		}
 		d := local - target
-		autoWhy := gm.hostMoved(target, host.Paused) // measurement mode: why an automatic correction comes
+		autoWhy := gm.hostMoved(target, host.Paused) // why an automatic correction comes (also for measurement mode)
+		if autoWhy != "gap too big" || force { // the host paused, played or skipped, or a Sync to host
+			liveEventAt, liveBlind, liveOverSince = time.Now(), false, time.Time{}
+		}
 		gm.seen(target, host.Paused)
 		// Live: player positions differ per computer, so compare the real-world time on screen instead.
 		liveTrack := false
@@ -1275,6 +1297,47 @@ func (p *Party) guestLoop(ctx context.Context) {
 					}
 				}
 			}
+		}
+		if liveTrack && !wasTrack {
+			liveEventAt = time.Now() // the first measurement (MultiViewer and the host's timing just came up)
+		}
+		wasTrack = liveTrack
+		if liveTrack {
+			if wasBusy && !latencyBusy && liveVerify {
+				// MultiViewer is at the new target: the gap should have moved by about the step (to near 0). If it
+				// barely moved, the measurement doesn't follow small steps: correcting again would only push the
+				// stream further away (latency 44 -> 16 s in 1 s steps while the gap stayed at -1 s, 2026-12-06).
+				liveVerify = false
+				if math.Abs(liveStepGap) < liveJump && math.Abs(d-liveStepGap) < math.Abs(liveStepGap)/2 {
+					liveBlind = true
+					log.Printf("live: the gap stayed at %.1f s after a %.1f s step: no more small corrections until the host moves", d, liveStepGap)
+					if measureOn.Load() {
+						measure(map[string]any{"t": "blind", "gap": round2(d), "step": round2(liveStepGap)})
+					}
+				}
+			}
+			wasBusy = latencyBusy
+			switch {
+			case latencyBusy || math.Abs(d) <= liveDrift:
+				liveOverSince = time.Time{}
+			case liveOverSince.IsZero():
+				liveOverSince = time.Now()
+			}
+		}
+		// liveAuto: whether the gap calls for an automatic latency correction now (see liveDrift)
+		liveAuto := func() bool {
+			ad := math.Abs(d)
+			switch {
+			case ad <= liveTol:
+				return false
+			case time.Since(liveEventAt) < liveEventFor && !liveBlind:
+				return true // just joined, or the host moved: line up exactly
+			case ad >= liveJump:
+				return time.Since(liveLastCorr) >= liveEventFor // a rebuffer or restarted stream: at once
+			case liveBlind || liveOverSince.IsZero():
+				return false
+			}
+			return time.Since(liveOverSince) >= liveDriftFor && time.Since(liveLastCorr) >= liveCorrEvery
 		}
 		mLive, mTrack = host.Live || feed.State.Live, liveTrack
 		if !host.Live || liveTrack {
@@ -1313,7 +1376,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 			force, syncLater, laterWhy = false, true, corrWhy
 		}
 		switch {
-		case ((force && math.Abs(d) > liveTol/2) || (auto && math.Abs(d) > liveTol && time.Now().After(settleUntil) && !pendingSync)) &&
+		case ((force && math.Abs(d) > liveTol/2) || (auto && liveAuto() && time.Now().After(settleUntil) && !pendingSync)) &&
 			live && liveTrack && latencyOK && !latencyBusy:
 			// live: MultiViewer holds the stream at its target latency (a seek would be undone), so move that
 			// target by the difference: ahead of the host = more latency. It slows down or speeds up (or seeks,
@@ -1344,10 +1407,11 @@ func (p *Party) guestLoop(ctx context.Context) {
 			// latency until it stops changing before measuring again (the target already holds the new value)
 			measureCorrection("latency", corrWhy, cur-set, true, map[string]any{"gap": round2(d), "from": round2(cur), "to": round2(set)})
 			latencyBusy, effSteady, effAt, latencyCap = true, 0, time.Time{}, time.Now().Add(4*time.Minute)
+			liveLastCorr, liveVerify, liveStepGap, liveOverSince = time.Now(), true, d, time.Time{}
 			settleUntil, pendingSync, measureLead = time.Now().Add(3*time.Second), false, false
 			log.Printf("live: %.1f s off the host, target latency %.1f -> %.1f s", d, cur, set)
 			status = fmt.Sprintf("Syncing… (target latency %.1f s)", set)
-		case !latencyOK && ((force && live && liveTrack) || (auto && live && liveTrack && math.Abs(d) > liveTol && time.Now().After(settleUntil) && !pendingSync)):
+		case !latencyOK && ((force && live && liveTrack) || (auto && live && liveTrack && liveAuto() && time.Now().After(settleUntil) && !pendingSync)):
 			// live without MultiViewer's debug port: move by the difference in real-world time (forward stops
 			// at the live edge; MultiViewer's own latency target may pull it back)
 			rel := -d
@@ -1358,6 +1422,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 				status = "Seek failed: " + err.Error()
 			} else {
 				measureCorrection("seekBy", corrWhy, rel, true, map[string]any{"gap": round2(d)})
+				liveLastCorr, liveOverSince = time.Now(), time.Time{}
 				settleUntil, pendingSync, measureLead = time.Now().Add(seekSettle), true, !force
 				status = "Syncing…"
 			}

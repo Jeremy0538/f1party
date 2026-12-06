@@ -172,9 +172,11 @@ func (m *measureLog) sampler(stop chan struct{}) {
 			// percent of one core; per process group: F1 Party itself and its WebView (renderer, GPU…)
 			v["cpuPct"] = round2((cpu.self - prevCPU.self).Seconds() / secs * 100)
 			v["cpuWebviewPct"] = round2((cpu.children - prevCPU.children).Seconds() / secs * 100)
+			v["cpuStartedAppsPct"] = round2((cpu.apps - prevCPU.apps).Seconds() / secs * 100)
 		}
 		if cpu.ok {
 			v["memMB"], v["memWebviewMB"], v["webviewProcs"] = round2(cpu.memSelf/(1<<20)), round2(cpu.memChildren/(1<<20)), cpu.nChildren
+			v["memStartedAppsMB"], v["startedAppsProcs"] = round2(cpu.memApps/(1<<20)), cpu.nApps
 		}
 		addPartyFields(v)
 		prevCPU, prevAt, prevR, prevW = cpu, at, r, w
@@ -417,4 +419,9 @@ type procCPU struct {
 	self, children       time.Duration
 	memSelf, memChildren float64 // bytes (working set / resident)
 	nChildren            int
+	// other programs F1 Party started (MultiViewer and its processes): counted apart, so a heavy MultiViewer
+	// doesn't show as F1 Party's WebView
+	apps    time.Duration
+	memApps float64
+	nApps   int
 }

@@ -18,24 +18,33 @@ const clockTicks = 100 // USER_HZ: 100 on every Linux F1 Party runs on
 
 // procStat: parent, CPU time and resident memory of one process.
 func procStat(pid int) (ppid int, cpu time.Duration, mem float64, ok bool) {
+	ppid, cpu, mem, _, ok = procStatName(pid)
+	return
+}
+
+// procStatName: procStat plus the process name (comm, at most 15 characters).
+func procStatName(pid int) (ppid int, cpu time.Duration, mem float64, name string, ok bool) {
 	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
 	if err != nil {
-		return 0, 0, 0, false
+		return 0, 0, 0, "", false
 	}
 	s := string(b)
 	i := strings.LastIndexByte(s, ')') // the name may hold spaces
 	if i < 0 {
-		return 0, 0, 0, false
+		return 0, 0, 0, "", false
+	}
+	if j := strings.IndexByte(s, '('); j >= 0 && j < i {
+		name = s[j+1 : i]
 	}
 	f := strings.Fields(s[i+1:]) // f[0] is field 3 (state)
 	if len(f) < 22 {
-		return 0, 0, 0, false
+		return 0, 0, 0, "", false
 	}
 	ppid, _ = strconv.Atoi(f[1])
 	ut, _ := strconv.ParseInt(f[11], 10, 64)
 	st, _ := strconv.ParseInt(f[12], 10, 64)
 	rss, _ := strconv.ParseInt(f[21], 10, 64)
-	return ppid, time.Duration(ut+st) * time.Second / clockTicks, float64(rss * int64(os.Getpagesize())), true
+	return ppid, time.Duration(ut+st) * time.Second / clockTicks, float64(rss * int64(os.Getpagesize())), name, true
 }
 
 func procTreeCPU() procCPU {
@@ -51,6 +60,7 @@ func procTreeCPU() procCPU {
 		ppid int
 		cpu  time.Duration
 		mem  float64
+		name string
 	}
 	all := map[int]info{}
 	for _, d := range dirs {
@@ -58,8 +68,8 @@ func procTreeCPU() procCPU {
 		if err != nil {
 			continue
 		}
-		if pp, c, m, ok := procStat(pid); ok {
-			all[pid] = info{pp, c, m}
+		if pp, c, m, n, ok := procStatName(pid); ok {
+			all[pid] = info{pp, c, m, n}
 		}
 	}
 	for pid, in := range all {
@@ -67,10 +77,16 @@ func procTreeCPU() procCPU {
 		for p != 0 && p != self && seen < 6 {
 			p, seen = all[p].ppid, seen+1
 		}
-		if p == self && pid != self {
+		switch {
+		case p != self || pid == self:
+		case strings.HasPrefix(in.name, "WebKit"): // the window's WebKitGTK processes (web, network, GPU)
 			out.children += in.cpu
 			out.memChildren += in.mem
 			out.nChildren++
+		default: // a program F1 Party started: MultiViewer
+			out.apps += in.cpu
+			out.memApps += in.mem
+			out.nApps++
 		}
 	}
 	return out
