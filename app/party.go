@@ -1311,10 +1311,12 @@ func (p *Party) guestLoop(ctx context.Context) {
 			// can be measured
 			liveEventAt, eventPending = time.Now(), false
 		}
+		if liveVerify && feed.ID != verifyFeed {
+			// another player now (also while its timing is out): its gap says nothing about the old one's
+			// correction
+			liveVerify = false
+		}
 		if liveTrack {
-			if liveVerify && feed.ID != verifyFeed {
-				liveVerify = false // another player now: its gap says nothing about the old one's correction
-			}
 			if liveVerify && !latencyBusy && time.Now().After(liveVerifyAt) {
 				// MultiViewer is at the new target: the gap should have moved by about the step. If it
 				// barely moved, the measurement doesn't follow small steps: correcting again would only push the
