@@ -834,6 +834,10 @@ func planWhen(s CalSession, at int64) (int64, bool, error) {
 // Plan a watch party for a session: live at its start, or a replay at a time you pick (at = unix seconds).
 // code: the party you host now (its guests come along when it starts), or "" for a new party.
 func Plan(key int, at int64, name, code string) (*plan, error) {
+	// one at a time: two requests at once (a double click, a proposal accepted while planning it yourself)
+	// would both find no plan yet and both post the announcement
+	planMu.Lock()
+	defer planMu.Unlock()
 	s, m, ok := calSession(key)
 	if !ok {
 		return nil, errors.New("unknown session")
@@ -873,7 +877,12 @@ func Plan(key int, at int64, name, code string) (*plan, error) {
 	return pl, nil
 }
 
+// planMu: held while a plan is checked, announced and saved, so it is announced once.
+var planMu sync.Mutex
+
 func Unplan(id string) {
+	planMu.Lock()
+	defer planMu.Unlock()
 	updateConfig(func(c *config) {
 		var keep []plan
 		for _, x := range c.Plans {
@@ -958,10 +967,7 @@ func (p *Party) runPlans() {
 				}
 			case !pl.Announced && len(discordDests()) > 0 && now.Before(at.Add(-remindBefore)):
 				// planned without a team (or a Discord channel didn't answer): post it where it isn't yet
-				if err := announceTo(&pl, cleanName(c.Name)); err != nil {
-					log.Printf("plan announcement: %v", err)
-				}
-				upd[pl.ID] = pl
+				announceLater(pl.ID, pl.At, cleanName(c.Name))
 			case !pl.Reminded && now.After(at.Add(-remindBefore)):
 				if err := toAllDests(func(d string) error { return remindPlan(d, cleanName(c.Name), &pl) }); err != nil {
 					log.Printf("plan reminder: %v", err)
@@ -1077,6 +1083,32 @@ func (p *Party) AnswerPlan(id string, at int64, open bool) error {
 		log.Printf("plan %q: not opened (Not now)", pl.Title)
 	}
 	return nil
+}
+
+// announceLater posts a saved plan where it isn't yet and saves that at once, under planMu, from the plan
+// as it is now: Plan may have announced or moved it since runPlans read the config.
+func announceLater(id string, at int64, name string) {
+	planMu.Lock()
+	defer planMu.Unlock()
+	plans := loadConfig().Plans
+	i := slices.IndexFunc(plans, func(x plan) bool { return x.ID == id && x.At == at })
+	if i < 0 {
+		return
+	}
+	pl := plans[i]
+	if pl.Announced {
+		return
+	}
+	if err := announceTo(&pl, name); err != nil {
+		log.Printf("plan announcement: %v", err)
+	}
+	updateConfig(func(c *config) {
+		for j := range c.Plans {
+			if c.Plans[j].ID == id && c.Plans[j].At == at {
+				c.Plans[j].Announced, c.Plans[j].AnnouncedTo = pl.Announced, pl.AnnouncedTo
+			}
+		}
+	})
 }
 
 // announceTo posts the plan to the Discord channels it isn't on yet; Announced once it is on all of them.
