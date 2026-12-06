@@ -106,8 +106,18 @@ Three levels, each one a step closer to your friends:
    straight to master.
 
 - Never push to someone else's own branch. An agent works on the branch of the person it works for.
-- Pull requests (dev into master, or your branch into dev) get a review from CodeRabbit. Check each of its
-  points against the code, fix the real ones on your branch, and answer it in the pull request.
+- CodeRabbit review is required for everyone, people and agents alike. Code reaches dev and master only
+  through a pull request: your branch into dev, and dev into master. Never push or merge into dev or master
+  directly, also not with a local `git merge` + push, because that skips the review and still publishes a
+  build.
+- Wait until CodeRabbit has finished its review before you merge. A pull request merged while the review is
+  still running gets no review ("Review failed: the pull request is closed"). Check each of its points
+  against the code, fix the real ones on your branch, answer it in the pull request, and merge only when
+  every point is fixed or answered.
+- Only when CodeRabbit is down or does not review at all may the repo owner allow a merge without it. Say so
+  in the pull request.
+- GitHub enforces this on master (branch protection, admins included): a push to master is refused, and a
+  pull request into master can only be merged once the CodeRabbit check has passed.
 - The relay deploys itself with the branch (see Releases and deploy): dev -> test relay, master -> live relay.
   Relay changes must keep older apps working, because a release only follows later.
 
