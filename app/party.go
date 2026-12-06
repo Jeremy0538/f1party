@@ -1305,8 +1305,9 @@ func (p *Party) guestLoop(ctx context.Context) {
 			// the first measurement (MultiViewer and the host's timing just came up); later timing dropouts aren't
 			trackSeen, liveEventAt, eventPending = true, time.Now(), true
 		}
-		if eventPending && !latencyBusy {
-			// the event's exact-correction window starts once a correction still running is done
+		if eventPending && !latencyBusy && liveTrack {
+			// the event's exact-correction window starts once a correction still running is done and the gap
+			// can be measured
 			liveEventAt, eventPending = time.Now(), false
 		}
 		if liveTrack {
@@ -1315,7 +1316,8 @@ func (p *Party) guestLoop(ctx context.Context) {
 				// barely moved, the measurement doesn't follow small steps: correcting again would only push the
 				// stream further away (latency 44 -> 16 s in 1 s steps while the gap stayed at -1 s, 2026-12-06).
 				liveVerify = false
-				if moved := liveGapBefore - d; math.Abs(liveStep) < liveJump && math.Abs(moved) < math.Abs(liveStep)/2 {
+				// moved/liveStep: the part of the step that shows, in its direction (the wrong way counts as none)
+				if moved := liveGapBefore - d; liveStep != 0 && math.Abs(liveStep) < liveJump && moved/liveStep < 0.5 {
 					liveBlind = true
 					log.Printf("live: the gap went %.1f -> %.1f s after a %.1f s step: no more small corrections until the host moves", liveGapBefore, d, liveStep)
 					if measureOn.Load() {
