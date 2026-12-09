@@ -251,7 +251,9 @@ func main() {
 			},
 		},
 		Windows: &windows.Options{Theme: windows.Dark},
-		Mac:     &mac.Options{Appearance: mac.NSAppearanceNameDarkAqua, About: &mac.AboutInfo{Title: "F1 Party", Message: "Version " + version}},
+		Mac: &mac.Options{Appearance: mac.NSAppearanceNameDarkAqua, About: &mac.AboutInfo{Title: "F1 Party", Message: "Version " + version},
+			// macOS hands an opened f1party:// link to the app here, not on the command line
+			OnUrlOpen: func(u string) { show(); go joinArg([]string{u}); go groupArg([]string{u}) }},
 	})
 	if err != nil {
 		log.Fatal(err)
