@@ -1070,6 +1070,9 @@ func (p *Party) guestLoop(ctx context.Context) {
 			// "End session": this guest stopped watching; the next session the host opens brings it back.
 			// Forget what was opened for it, so Watch again opens the setup (or the plugin) again.
 			setupFor, pluginUntil, pluginRetry, creatingAt = "", time.Time{}, time.Time{}, time.Time{}
+			p.mu.Lock()
+			p.setupDone = "" // its streams closed: an Open from before doesn't count for Watch again
+			p.mu.Unlock()
 			p.set(func(s *Status) { s.Feed = nil })
 			status = "You stopped watching this session"
 			report()
@@ -1116,11 +1119,9 @@ func (p *Party) guestLoop(ctx context.Context) {
 			restAt = time.Time{}
 			go pluginRefreshRest()
 		}
-		p.mu.Lock()
-		busy, done := p.setupBusy, p.setupDone
-		p.mu.Unlock()
-		if done != "" && done == host.ContentID && setupFor != done {
-			setupFor, setupAt = done, time.Now() // the Open button opened it: its streams still appear one by one
+		busy, opened := p.takeSetupDone(host.ContentID)
+		if opened {
+			setupFor, setupAt = host.ContentID, time.Now() // the Open button opened it: its streams still appear one by one
 		}
 		if feed == nil && !busy && setup != "" && setup != setupStreamDeck && setupFor != host.ContentID {
 			if debugFor != host.ContentID {
@@ -1762,4 +1763,16 @@ func (l *switchLimit) allow(now time.Time) bool {
 	}
 	l.at = append(l.at, now)
 	return true
+}
+
+// takeSetupDone: whether the Open button is still opening a setup (busy), and whether it finished opening one
+// for content (opened). A finished Open counts once: taken here, so the grace for its streams to appear starts
+// only for that Open, not again for an old one after End session and Watch again.
+func (p *Party) takeSetupDone(content string) (busy, opened bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if content != "" && p.setupDone == content {
+		p.setupDone, opened = "", true
+	}
+	return p.setupBusy, opened
 }
