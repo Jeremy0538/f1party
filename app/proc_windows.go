@@ -32,3 +32,6 @@ func runningPath(process, _ string) string {
 	}
 	return strings.TrimSpace(string(out))
 }
+
+// signalProgram is only used on Linux.
+func signalProgram(string, syscall.Signal) bool { return false }
