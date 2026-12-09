@@ -788,8 +788,10 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 	mux.HandleFunc("POST /api/friend/remove", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ ID string }
 		json.NewDecoder(r.Body).Decode(&in)
-		RemoveFriend(in.ID)
+		// the offer first: a checkFriends in between then sees either the friend still saved or no offer,
+		// never the friend gone with the offer still there (which would make them friends again)
 		party.forgetOffer(in.ID)
+		RemoveFriend(in.ID)
 		unfriendOnRelay(in.ID) // they lose you as a friend too
 		pokePeople()
 		writeJSON(w, map[string]bool{"ok": true})
