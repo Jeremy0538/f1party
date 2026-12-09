@@ -254,11 +254,14 @@ func mvQuit(force bool) {
 			sig = "-KILL"
 		}
 		// Only the MultiViewer program itself, not every command line that mentions the word.
-		cmd = exec.Command("pkill", sig, "-f", `(^|/)multiviewer(-for-f1)?( |$)`)
+		cmd = exec.Command("pkill", sig, "-f", mvPattern)
 	}
 	detach(cmd)
 	_ = cmd.Run()
 }
+
+// mvPattern: MultiViewer's program in a process list on Linux, under every name mvCandidates looks for.
+const mvPattern = `^([^ ]*/)?(multiviewer(-for-f1)?|f1multiviewer)( |$)`
 
 // mvRunning: MultiViewer answers on its local API.
 func mvRunning() bool {

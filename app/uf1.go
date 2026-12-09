@@ -23,8 +23,9 @@ import (
 const (
 	uf1Process = "Ultimate-F1Viewer-With-F1MV"
 	uf1Port    = 9333
-	// uf1Pattern: the viewer's program in a process list on Linux (a package's name, or "uf1" in the AppImage)
-	uf1Pattern = `(^|/)(ultimate-f1viewer-with-f1mv|ultimate-f1viewer|uf1)( |$)`
+	// uf1Pattern: the viewer's program in a process list on Linux (a package's name, or "uf1" in the AppImage).
+	// Only the program itself (the first word), not a command line that has a file of that name in it.
+	uf1Pattern = `^([^ ]*/)?(ultimate-f1viewer-with-f1mv|ultimate-f1viewer|uf1)( |$)`
 )
 
 // UF1Layout: one of the viewer's saved layouts.
