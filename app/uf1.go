@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -102,8 +103,14 @@ func uf1Main() (cdpPage, bool) {
 	return cdpPage{}, false
 }
 
+// uf1EnsureMu: one start at a time; a second caller waits and then finds the viewer the first one started
+// (instead of seeing no debug page yet and stopping it again). A failed start is tried again by the next.
+var uf1EnsureMu sync.Mutex
+
 // uf1Ensure: the viewer runs with its debug port. Running without it, it is restarted with it.
 func uf1Ensure() error {
+	uf1EnsureMu.Lock()
+	defer uf1EnsureMu.Unlock()
 	for i := 0; i < 3; i++ {
 		if _, ok := uf1Main(); ok {
 			return nil
