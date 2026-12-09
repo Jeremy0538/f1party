@@ -1680,6 +1680,10 @@ func cleanHostState(fs *FeedState) bool {
 	if fs.ContentID != "" && !plainID(fs.ContentID, 40) {
 		return false
 	}
+	// A state with a stream needs its id (an empty one would close every stream) and the moment it was read.
+	if !fs.None && (fs.ContentID == "" || fs.At <= 0) {
+		return false
+	}
 	if fs.NewHost != "" && !plainID(fs.NewHost, 16) {
 		fs.NewHost = ""
 	}
