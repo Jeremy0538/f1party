@@ -56,6 +56,9 @@ func followMainStream() {
 		if len(others) == 0 {
 			continue
 		}
+		if paused && !wasPaused {
+			resyncAt = time.Time{} // paused again before the delayed sync: the pause comes first
+		}
 		if !resyncAt.IsZero() && now.After(resyncAt) {
 			resyncAt = time.Time{}
 			_ = playerSync(main.ID)
