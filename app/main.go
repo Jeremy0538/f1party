@@ -162,6 +162,7 @@ func main() {
 	joinArg := func(args []string) {
 		for _, a := range args {
 			if code := joinCode(a); code != "" {
+				markExplicitJoin() // before the start: the automatic rejoin can't replace this party any more
 				if s := party.Snapshot(); s.Code == code {
 					return
 				}
@@ -1099,6 +1100,11 @@ func endParty(party *Party) {
 
 // rejoinLast: on start-up, back into the last party if the app closed less than rejoinWindow ago.
 func rejoinLast(party *Party) {
+	explicitJoinMu.Lock()
+	defer explicitJoinMu.Unlock()
+	if explicitJoin {
+		return // an invite link was opened (macOS hands it over while the app starts): that party wins
+	}
 	c := loadConfig()
 	if c.Last == nil || c.Last.Code == "" || time.Since(time.Unix(c.Last.At, 0)) > rejoinWindow {
 		return
@@ -1107,6 +1113,19 @@ func rejoinLast(party *Party) {
 		return
 	}
 	party.Rejoin(c.Last.Code, cleanName(c.Name), c.Last.Host)
+}
+
+// explicitJoin: an invite link was opened. The automatic rejoin of the last party checks it and rejoins under
+// the same lock, so it either comes before the link's join (which then replaces it) or not at all.
+var (
+	explicitJoinMu sync.Mutex
+	explicitJoin   bool
+)
+
+func markExplicitJoin() {
+	explicitJoinMu.Lock()
+	explicitJoin = true
+	explicitJoinMu.Unlock()
 }
 
 // updateConfig changes some settings and keeps the others.
