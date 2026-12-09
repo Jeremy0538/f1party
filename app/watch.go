@@ -539,8 +539,9 @@ func watchLoop() {
 				case lap < battleLap: // another race, or a replay went back
 					battleLap = lap
 				case lap >= battleLap+every:
-					battleLap = lap
-					updateBattle()
+					if updateBattle() {
+						battleLap = lap // failed (a window not ready): tried again on the next tick
+					}
 				}
 			}
 		}
