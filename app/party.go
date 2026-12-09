@@ -337,6 +337,10 @@ func (p *Party) Snapshot() Status {
 
 func (p *Party) set(f func(s *Status)) { p.mu.Lock(); f(&p.st); p.mu.Unlock() }
 
+// relayWSClient: the relay connections carry our id and secret, so they never follow a redirect elsewhere
+// (Go would send those headers along). The relay itself never redirects.
+var relayWSClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
 func (p *Party) Start(mode, code, name string) {
 	log.Printf("party: %s of %s", mode, code)
 	p.Leave()
@@ -415,7 +419,7 @@ func (p *Party) connLoop(ctx context.Context, mode, code, name string) {
 		h.Set("X-F1P-Id", p.id)
 		h.Set("X-F1P-Secret", presenceSecret())
 		dctx, dcancel := context.WithTimeout(ctx, 10*time.Second)
-		c, _, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPHeader: h})
+		c, _, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPHeader: h, HTTPClient: relayWSClient})
 		dcancel()
 		if err != nil {
 			p.set(func(s *Status) { s.Connected = false; s.Status = "Can't reach the party server, retrying…" })
