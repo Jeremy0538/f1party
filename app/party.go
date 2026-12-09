@@ -662,14 +662,18 @@ func (p *Party) hostLoop(ctx context.Context) {
 			// relay keeps it for guests who join later.
 			p.hostProposals()
 			fs := lastSent
-			if fs.T == "" {
-				fs = FeedState{T: "state", None: true}
+			p.mu.Lock()
+			ended := p.ended
+			p.mu.Unlock()
+			if fs.T == "" || ended {
+				// After End session (which can close MultiViewer) the guests still have to hear it ended.
+				fs = FeedState{T: "state", None: true, Ended: ended}
 			}
 			p.mu.Lock()
 			fs.PlanDone = append([]string(nil), p.planDone...)
 			p.mu.Unlock()
 			fs.Plans = hostPlans()
-			if clockOK && (plansKey(fs) != plansKey(lastSent) || lastSent.T == "") {
+			if clockOK && (plansKey(fs) != plansKey(lastSent) || lastSent.T == "" || fs.Ended != lastSent.Ended || fs.None != lastSent.None) {
 				p.send(fs)
 				lastSent, lastSentAt = fs, time.Now()
 			}
