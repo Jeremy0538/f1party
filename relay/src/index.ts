@@ -375,8 +375,12 @@ export class Room extends DurableObject<Env> {
 			Object.keys((await st.get<TeamRec>("team:" + tid))?.members || {}).filter((id) => id !== skip);
 		const user = (id: string) => st.get<User>("u:" + id);
 		const mutual = async (a: User, aid: string, bid: string) => a.friends.includes(bid) && !!(await user(bid))?.friends.includes(aid);
-		const sharesTeam = async (a: User, bid: string) => {
-			for (const tid of a.teams) if ((await st.get<TeamRec>("team:" + tid))?.members?.[bid]) return true;
+		// both still members (the caller's own list can lag behind a removal until its next check-in)
+		const sharesTeam = async (a: User, aid: string, bid: string) => {
+			for (const tid of a.teams) {
+				const t = await st.get<TeamRec>("team:" + tid);
+				if (t?.members?.[aid] !== undefined && t.members[bid] !== undefined) return true;
+			}
 			return false;
 		};
 		const teamLink = async (team: string, uses: number) => {
@@ -526,7 +530,7 @@ export class Room extends DurableObject<Env> {
 				return Response.json({ people: [...people.values()], teams: teamsOut, inbox: events, removed, requests, me: { pic: m.pic }, plans });
 			}
 			case "planRsvp": { // only friends and teammates of whoever planned it (they're the invited ones)
-				if (cmd.owner !== cmd.uid && !(await mutual(m, cmd.uid, cmd.owner)) && !(await sharesTeam(m, cmd.owner))) return err("You're not invited to this party", 403);
+				if (cmd.owner !== cmd.uid && !(await mutual(m, cmd.uid, cmd.owner)) && !(await sharesTeam(m, cmd.uid, cmd.owner))) return err("You're not invited to this party", 403);
 				if (!(await cap("rsvp:" + cmd.uid, 60, 3600_000))) return err("Too many answers this hour", 429);
 				const list = (await st.get<PlanRec[]>("plans:" + cmd.owner)) || [];
 				const p = list.find((x) => x.id === cmd.plan);
@@ -623,7 +627,7 @@ export class Room extends DurableObject<Env> {
 			case "friendAsk": { // a friend request to a teammate (they asked you already: friends now)
 				if (cmd.to === cmd.uid || !/^[0-9a-f]{12}$/.test(cmd.to || "")) return err("Bad request");
 				if (await mutual(m, cmd.uid, cmd.to)) return Response.json({ friends: true, already: true });
-				if (!(await sharesTeam(m, cmd.to))) return err("You can send a friend request to people in your teams", 403);
+				if (!(await sharesTeam(m, cmd.uid, cmd.to))) return err("You can send a friend request to people in your teams", 403);
 				if ((await st.get("fq:" + cmd.uid + ":" + cmd.to)) !== undefined) return this.people({ ...cmd, op: "friendAccept" });
 				if (!(await cap("fq:" + cmd.uid, 30, 86400_000))) return err("Too many friend requests today", 429);
 				await st.put("fq:" + cmd.to + ":" + cmd.uid, now);
@@ -670,7 +674,7 @@ export class Room extends DurableObject<Env> {
 				if (!(await cap("send:" + cmd.uid, 60, 3600_000))) return err("Too many invites this hour", 429);
 				let sent = 0;
 				for (const to of (cmd.to as string[]).slice(0, 50)) {
-					if (to === cmd.uid || !((await mutual(m, cmd.uid, to)) || (await sharesTeam(m, to)))) continue;
+					if (to === cmd.uid || !((await mutual(m, cmd.uid, to)) || (await sharesTeam(m, cmd.uid, to)))) continue;
 					await inbox(to, { type: "party", from: cmd.uid, name: m.name, code: cmd.code, title: cmd.title || "" });
 					sent++;
 				}
@@ -885,7 +889,7 @@ async function friendOp(req: Request, env: Env, op: string): Promise<Response> {
 function cleanPlans(v: any): PlanIn[] | undefined {
 	if (!Array.isArray(v)) return undefined;
 	const now = Date.now() / 1000;
-	return v.slice(0, 10).filter((p) => p && /^[A-Za-z0-9]{4,12}$/.test(p.id) && CODE_RE.test(String(p.code || "").toUpperCase()) &&
+	return v.slice(0, 10).filter((p) => p && typeof p.id === "string" && /^[A-Za-z0-9]{4,12}$/.test(p.id) && CODE_RE.test(String(p.code || "").toUpperCase()) &&
 		typeof p.at === "number" && Number.isFinite(p.at) && Math.abs(p.at - now) < 366 * 86400)
 		.map((p) => ({ id: p.id, title: clean(p.title, 80), at: Math.round(p.at), code: String(p.code).toUpperCase(), replay: !!p.replay,
 			session: Number.isInteger(p.session) && p.session > 0 && p.session < 1e9 ? p.session : 0 }));
@@ -922,10 +926,11 @@ async function postToDiscord(req: Request, env: Env, origin: string): Promise<Re
 	if (kind !== "invite" && (!title || at < now - 600 || at > now + 60 * 86400)) return new Response("Bad request", { status: 400 });
 
 	const check = async (room: string, k: string, needHost = false) => {
-		const res = await env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(`https://room/internal/allow?kind=${k}&needHost=${needHost ? 1 : 0}`);
+		const res = await env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(`https://room/internal/allow?kind=${encodeURIComponent(k)}&needHost=${needHost ? 1 : 0}`);
 		return res.ok ? null : new Response(await res.text(), { status: res.status });
 	};
-	const refused = (await check(code, kind, kind === "invite")) || (await check("__global:" + team.id, "global"));
+	// the short cooldown per team: one post to each team the host picked, not only the first
+	const refused = (await check(code, kind + ":" + team.id, kind === "invite")) || (await check("__global:" + team.id, "global"));
 	if (refused) return refused;
 
 	const join = `[Join the party](<${origin}/join/${code}>)`;

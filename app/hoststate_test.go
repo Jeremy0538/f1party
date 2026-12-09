@@ -18,12 +18,17 @@ func TestCleanHostState(t *testing.T) {
 		"odd content":   {ContentID: "../../etc"},
 		"long content":  {ContentID: "1234567890123456789012345678901234567890123"},
 		"inf countdown": {CountdownAt: math.Inf(1)},
+		"stream, no id": {Title: "Race", Time: 10, At: 1e12},
+		"stream, no at": {ContentID: "1000005123", Time: 10},
 	} {
 		if cleanHostState(&fs) {
 			t.Errorf("%s got through", name)
 		}
 	}
-	bad := FeedState{NewHost: "x y"}
+	if none := (FeedState{None: true, Ended: true}); !cleanHostState(&none) {
+		t.Error("the end of a session was refused")
+	}
+	bad := FeedState{None: true, NewHost: "x y"}
 	if !cleanHostState(&bad) || bad.NewHost != "" {
 		t.Errorf("a bad newHost wasn't dropped: %+v", bad)
 	}

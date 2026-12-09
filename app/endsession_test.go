@@ -69,7 +69,7 @@ func TestGuestPauseAndProposal(t *testing.T) {
 			t.Fatalf("%q read as a proposal", bad)
 		}
 	}
-	fs := FeedState{Plans: []PartyPlan{{Session: 1, At: 5, Title: "x"}, {Session: 0, At: 5}}, PlanDone: []string{"abc.3", "bad id.1", "nodot"}}
+	fs := FeedState{None: true, Plans: []PartyPlan{{Session: 1, At: 5, Title: "x"}, {Session: 0, At: 5}}, PlanDone: []string{"abc.3", "bad id.1", "nodot"}}
 	if !cleanHostState(&fs) || len(fs.Plans) != 1 || len(fs.PlanDone) != 1 {
 		t.Fatalf("host plans not checked: %+v", fs)
 	}

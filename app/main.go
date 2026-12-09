@@ -162,6 +162,7 @@ func main() {
 	joinArg := func(args []string) {
 		for _, a := range args {
 			if code := joinCode(a); code != "" {
+				markExplicitJoin() // before the start: the automatic rejoin can't replace this party any more
 				if s := party.Snapshot(); s.Code == code {
 					return
 				}
@@ -202,7 +203,7 @@ func main() {
 		MinHeight:        480,
 		StartHidden:      atSignIn,
 		BackgroundColour: &options.RGBA{R: 15, G: 17, B: 21, A: 255},
-		AssetServer: &assetserver.Options{Handler: newHandler(party, func() { wruntime.Quit(appCtx) }, func(u string) { wruntime.BrowserOpenURL(appCtx, u) },
+		AssetServer: &assetserver.Options{Handler: newHandler(party, func() { markQuitting(); wruntime.Quit(appCtx) }, func(u string) { wruntime.BrowserOpenURL(appCtx, u) },
 			func(text string) error { return wruntime.ClipboardSetText(appCtx, text) }, hostAndInvite)},
 		OnStartup: func(ctx context.Context) {
 			appCtx = ctx
@@ -233,7 +234,7 @@ func main() {
 			}
 			return false
 		},
-		OnShutdown: func(context.Context) { party.Quit(); stopTray(); taskbarRestore(); measureSet(false) },
+		OnShutdown: func(context.Context) { party.Quit(); quitFlags(); stopTray(); taskbarRestore(); measureSet(false) },
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "nl.jeremyklootwijk.f1party",
 			OnSecondInstanceLaunch: func(d options.SecondInstanceData) { // already running: bring it to the front
@@ -251,7 +252,9 @@ func main() {
 			},
 		},
 		Windows: &windows.Options{Theme: windows.Dark},
-		Mac:     &mac.Options{Appearance: mac.NSAppearanceNameDarkAqua, About: &mac.AboutInfo{Title: "F1 Party", Message: "Version " + version}},
+		Mac: &mac.Options{Appearance: mac.NSAppearanceNameDarkAqua, About: &mac.AboutInfo{Title: "F1 Party", Message: "Version " + version},
+			// macOS hands an opened f1party:// link to the app here, not on the command line
+			OnUrlOpen: func(u string) { show(); go joinArg([]string{u}); go groupArg([]string{u}) }},
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -786,6 +789,9 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 	mux.HandleFunc("POST /api/friend/remove", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ ID string }
 		json.NewDecoder(r.Body).Decode(&in)
+		// the offer first: a checkFriends in between then sees either the friend still saved or no offer,
+		// never the friend gone with the offer still there (which would make them friends again)
+		party.forgetOffer(in.ID)
 		RemoveFriend(in.ID)
 		unfriendOnRelay(in.ID) // they lose you as a friend too
 		pokePeople()
@@ -1094,6 +1100,11 @@ func endParty(party *Party) {
 
 // rejoinLast: on start-up, back into the last party if the app closed less than rejoinWindow ago.
 func rejoinLast(party *Party) {
+	explicitJoinMu.Lock()
+	defer explicitJoinMu.Unlock()
+	if explicitJoin {
+		return // an invite link was opened (macOS hands it over while the app starts): that party wins
+	}
 	c := loadConfig()
 	if c.Last == nil || c.Last.Code == "" || time.Since(time.Unix(c.Last.At, 0)) > rejoinWindow {
 		return
@@ -1102,6 +1113,19 @@ func rejoinLast(party *Party) {
 		return
 	}
 	party.Rejoin(c.Last.Code, cleanName(c.Name), c.Last.Host)
+}
+
+// explicitJoin: an invite link was opened. The automatic rejoin of the last party checks it and rejoins under
+// the same lock, so it either comes before the link's join (which then replaces it) or not at all.
+var (
+	explicitJoinMu sync.Mutex
+	explicitJoin   bool
+)
+
+func markExplicitJoin() {
+	explicitJoinMu.Lock()
+	explicitJoin = true
+	explicitJoinMu.Unlock()
 }
 
 // updateConfig changes some settings and keeps the others.

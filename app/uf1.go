@@ -17,14 +17,17 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
 const (
 	uf1Process = "Ultimate-F1Viewer-With-F1MV"
 	uf1Port    = 9333
-	// uf1Pattern: the viewer's program in a process list on Linux (a package's name, or "uf1" in the AppImage)
-	uf1Pattern = `(^|/)(ultimate-f1viewer-with-f1mv|ultimate-f1viewer|uf1)( |$)`
+	// uf1Pattern: the viewer's program (a process's first argument) on Linux: a package's name, or "uf1" in the
+	// AppImage. Its folder may have spaces; a command line with a file of that name in its arguments doesn't match.
+	uf1Pattern = `(^|/)(ultimate-f1viewer-with-f1mv|ultimate-f1viewer|uf1)$`
 )
 
 // UF1Layout: one of the viewer's saved layouts.
@@ -101,8 +104,14 @@ func uf1Main() (cdpPage, bool) {
 	return cdpPage{}, false
 }
 
+// uf1EnsureMu: one start at a time; a second caller waits and then finds the viewer the first one started
+// (instead of seeing no debug page yet and stopping it again). A failed start is tried again by the next.
+var uf1EnsureMu sync.Mutex
+
 // uf1Ensure: the viewer runs with its debug port. Running without it, it is restarted with it.
 func uf1Ensure() error {
+	uf1EnsureMu.Lock()
+	defer uf1EnsureMu.Unlock()
 	for i := 0; i < 3; i++ {
 		if _, ok := uf1Main(); ok {
 			return nil
@@ -119,6 +128,7 @@ func uf1Ensure() error {
 	// Running without the port (opened by hand): close it and start it again with the port. A second copy
 	// would only hand over to the running one and quit.
 	var stop *exec.Cmd
+	stopped := false
 	switch runtime.GOOS {
 	case "windows":
 		stop = exec.Command("taskkill", "/IM", uf1Process+".exe")
@@ -127,13 +137,14 @@ func uf1Ensure() error {
 			stop = exec.Command("osascript", "-e", `quit app "`+uf1Process+`"`)
 		}
 	default:
-		stop = exec.Command("pkill", "-f", uf1Pattern)
+		stopped = signalProgram(uf1Pattern, syscall.SIGTERM)
 	}
 	if stop != nil {
 		detach(stop)
-		if stop.Run() == nil {
-			time.Sleep(1500 * time.Millisecond)
-		}
+		stopped = stop.Run() == nil
+	}
+	if stopped {
+		time.Sleep(1500 * time.Millisecond)
 	}
 	arg := fmt.Sprintf("--remote-debugging-port=%d", uf1Port)
 	var cmd *exec.Cmd

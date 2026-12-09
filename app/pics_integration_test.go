@@ -18,9 +18,7 @@ func TestPics(t *testing.T) {
 	old := relayURL
 	relayURL = relay
 	defer func() { relayURL = old }()
-	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
-	t.Setenv("APPDATA", dir) // Windows
+	testConfig(t) // also macOS (HOME), so the real settings are never touched
 	updateConfig(func(c *config) { c.Name = "Pia" })
 
 	// a 1x1 PNG

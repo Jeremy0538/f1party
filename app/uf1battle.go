@@ -88,10 +88,10 @@ func uf1SetBattle(want func(i, shown int) []int) bool {
 	var ps []placed
 	for _, p := range pages {
 		v, err := cdpEval(p, "window.screenX", 5*time.Second)
-		if err != nil {
-			continue
+		x, err2 := strconv.ParseFloat(string(v), 64)
+		if err != nil || err2 != nil {
+			return false // which one is left isn't known yet: the right one would get the left one's drivers
 		}
-		x, _ := strconv.ParseFloat(string(v), 64)
 		ps = append(ps, placed{p, x})
 	}
 	slices.SortFunc(ps, func(a, b placed) int { return int(a.x - b.x) })

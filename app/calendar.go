@@ -660,6 +660,7 @@ func jsonText(v any) string {
 // one of your setups, or just F1 Live. contentID "" = the live session (the plugin finds it itself, otherwise
 // F1 TV's home page says which content it is).
 func (p *Party) openCalSession(s CalSession, contentID string) error {
+	gen := sessionEnds.Load() // End session while this waits: nothing opens afterwards
 	setup := p.OpenSetup()
 	if setup == setupStreamDeck {
 		return pluginOpen(sessionKind(s.Type+" "+s.Name), contentID)
@@ -706,6 +707,9 @@ func (p *Party) openCalSession(s CalSession, contentID string) error {
 	if ps, err := players(); err == nil && mainFeed(ps, contentID) != nil {
 		return nil // open already
 	}
+	if sessionEnds.Load() != gen {
+		return errSessionEnded
+	}
 	if setup != "" && mvDebugReady() {
 		var err error
 		for i := 0; i < 3; i++ { // right after the start its setup manager can still be loading
@@ -714,7 +718,13 @@ func (p *Party) openCalSession(s CalSession, contentID string) error {
 			}
 			log.Printf("setup %q: %v", setup, err)
 			time.Sleep(3 * time.Second)
+			if sessionEnds.Load() != gen {
+				return errSessionEnded
+			}
 		}
+	}
+	if sessionEnds.Load() != gen {
+		return errSessionEnded
 	}
 	if _, err := playerCreate(contentID, mainTitle); err != nil {
 		if _, err2 := playerCreate(contentID, "INTERNATIONAL"); err2 != nil {
@@ -805,7 +815,7 @@ func (p *Party) jumpWhenLoaded(contentID, to string) {
 				continue
 			}
 		}
-		if err := p.Jump(to); err != nil {
+		if err := p.jumpIn(to, contentID); err != nil { // that session's stream, not another one still open
 			p.SetNote(err.Error())
 		}
 		return
@@ -947,13 +957,13 @@ func (p *Party) runPlans() {
 		}
 		now := time.Now()
 		var due *plan
-		drop := map[string]bool{} // plan ids to remove
-		upd := map[string]plan{}  // plan ids with new flags
+		drop := map[string]int64{} // plan ids to remove, with the time they were planned for
+		upd := map[string]plan{}   // plan ids with new flags
 		for _, pl := range c.Plans {
 			at := time.Unix(pl.At, 0)
 			switch {
 			case now.After(at.Add(30 * time.Minute)):
-				drop[pl.ID] = true // missed
+				drop[pl.ID] = pl.At // missed
 			case !now.Before(at.Add(-planLead(pl))):
 				// its time: ask first (a notification and a question in the window); nothing opens by itself.
 				// One at a time: a second one at the same moment is asked after the first is answered.
@@ -982,7 +992,7 @@ func (p *Party) runPlans() {
 			updateConfig(func(cc *config) {
 				var keep []plan
 				for _, x := range cc.Plans {
-					if drop[x.ID] {
+					if at, ok := drop[x.ID]; ok && at == x.At { // not when it was moved meanwhile
 						continue
 					}
 					if u, ok := upd[x.ID]; ok && u.At == x.At {
@@ -1225,6 +1235,9 @@ func (p *Party) startPlan(pl plan, c config) {
 		}
 	}()
 }
+
+// errSessionEnded: End session came while a session was still opening; it stays closed.
+var errSessionEnded = errors.New("Session ended")
 
 // sessionEnds counts "End session" / closing F1: a planned party still waiting for its stream stops then.
 var sessionEnds atomic.Int64
