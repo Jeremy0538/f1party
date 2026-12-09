@@ -406,6 +406,7 @@ func hueBridges(ctx context.Context) []HueBridge {
 	out := []HueBridge{}
 	seen := map[string]bool{}
 	var workers sync.WaitGroup
+	probes := make(chan struct{}, 8)
 	check := func(ip string) {
 		addr := net.ParseIP(ip)
 		if addr == nil {
@@ -413,7 +414,7 @@ func hueBridges(ctx context.Context) []HueBridge {
 		}
 		ip = addr.String()
 		mu.Lock()
-		if seen[ip] {
+		if seen[ip] || len(seen) >= 32 { // a home has one or two bridges: no flood of probes from one odd answer
 			mu.Unlock()
 			return
 		}
@@ -422,6 +423,8 @@ func hueBridges(ctx context.Context) []HueBridge {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
+			probes <- struct{}{} // at most 8 at a time
+			defer func() { <-probes }()
 			probe, stop := context.WithTimeout(ctx, time.Second)
 			defer stop()
 			var config struct{ Name string }
