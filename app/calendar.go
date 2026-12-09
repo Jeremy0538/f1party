@@ -947,13 +947,13 @@ func (p *Party) runPlans() {
 		}
 		now := time.Now()
 		var due *plan
-		drop := map[string]bool{} // plan ids to remove
-		upd := map[string]plan{}  // plan ids with new flags
+		drop := map[string]int64{} // plan ids to remove, with the time they were planned for
+		upd := map[string]plan{}   // plan ids with new flags
 		for _, pl := range c.Plans {
 			at := time.Unix(pl.At, 0)
 			switch {
 			case now.After(at.Add(30 * time.Minute)):
-				drop[pl.ID] = true // missed
+				drop[pl.ID] = pl.At // missed
 			case !now.Before(at.Add(-planLead(pl))):
 				// its time: ask first (a notification and a question in the window); nothing opens by itself.
 				// One at a time: a second one at the same moment is asked after the first is answered.
@@ -982,7 +982,7 @@ func (p *Party) runPlans() {
 			updateConfig(func(cc *config) {
 				var keep []plan
 				for _, x := range cc.Plans {
-					if drop[x.ID] {
+					if at, ok := drop[x.ID]; ok && at == x.At { // not when it was moved meanwhile
 						continue
 					}
 					if u, ok := upd[x.ID]; ok && u.At == x.At {
