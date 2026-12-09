@@ -202,7 +202,7 @@ func main() {
 		MinHeight:        480,
 		StartHidden:      atSignIn,
 		BackgroundColour: &options.RGBA{R: 15, G: 17, B: 21, A: 255},
-		AssetServer: &assetserver.Options{Handler: newHandler(party, func() { wruntime.Quit(appCtx) }, func(u string) { wruntime.BrowserOpenURL(appCtx, u) },
+		AssetServer: &assetserver.Options{Handler: newHandler(party, func() { markQuitting(); wruntime.Quit(appCtx) }, func(u string) { wruntime.BrowserOpenURL(appCtx, u) },
 			func(text string) error { return wruntime.ClipboardSetText(appCtx, text) }, hostAndInvite)},
 		OnStartup: func(ctx context.Context) {
 			appCtx = ctx
@@ -233,7 +233,7 @@ func main() {
 			}
 			return false
 		},
-		OnShutdown: func(context.Context) { party.Quit(); stopTray(); taskbarRestore(); measureSet(false) },
+		OnShutdown: func(context.Context) { party.Quit(); quitFlags(); stopTray(); taskbarRestore(); measureSet(false) },
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "nl.jeremyklootwijk.f1party",
 			OnSecondInstanceLaunch: func(d options.SecondInstanceData) { // already running: bring it to the front

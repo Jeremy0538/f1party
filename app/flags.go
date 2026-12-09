@@ -103,6 +103,17 @@ func restoreLights() {
 	hueFlags.seen = -1
 }
 
+// quitFlags: F1 Party closes. No more flags, and the lights back as they were, waiting at most a few seconds.
+func quitFlags() {
+	hueStopped.Store(true)
+	done := make(chan struct{})
+	go func() { restoreLights(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+	}
+}
+
 func stopFlags() {
 	hueStopped.Store(true)
 	_ = saveHue(func(s *HueSettings) { s.Enabled = false })
