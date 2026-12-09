@@ -789,6 +789,7 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 		var in struct{ ID string }
 		json.NewDecoder(r.Body).Decode(&in)
 		RemoveFriend(in.ID)
+		party.forgetOffer(in.ID)
 		unfriendOnRelay(in.ID) // they lose you as a friend too
 		pokePeople()
 		writeJSON(w, map[string]bool{"ok": true})
