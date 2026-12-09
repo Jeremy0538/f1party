@@ -889,7 +889,7 @@ async function friendOp(req: Request, env: Env, op: string): Promise<Response> {
 function cleanPlans(v: any): PlanIn[] | undefined {
 	if (!Array.isArray(v)) return undefined;
 	const now = Date.now() / 1000;
-	return v.slice(0, 10).filter((p) => p && /^[A-Za-z0-9]{4,12}$/.test(p.id) && CODE_RE.test(String(p.code || "").toUpperCase()) &&
+	return v.slice(0, 10).filter((p) => p && typeof p.id === "string" && /^[A-Za-z0-9]{4,12}$/.test(p.id) && CODE_RE.test(String(p.code || "").toUpperCase()) &&
 		typeof p.at === "number" && Number.isFinite(p.at) && Math.abs(p.at - now) < 366 * 86400)
 		.map((p) => ({ id: p.id, title: clean(p.title, 80), at: Math.round(p.at), code: String(p.code).toUpperCase(), replay: !!p.replay,
 			session: Number.isInteger(p.session) && p.session > 0 && p.session < 1e9 ? p.session : 0 }));
