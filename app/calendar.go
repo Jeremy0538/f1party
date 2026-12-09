@@ -660,6 +660,7 @@ func jsonText(v any) string {
 // one of your setups, or just F1 Live. contentID "" = the live session (the plugin finds it itself, otherwise
 // F1 TV's home page says which content it is).
 func (p *Party) openCalSession(s CalSession, contentID string) error {
+	gen := sessionEnds.Load() // End session while this waits: nothing opens afterwards
 	setup := p.OpenSetup()
 	if setup == setupStreamDeck {
 		return pluginOpen(sessionKind(s.Type+" "+s.Name), contentID)
@@ -706,6 +707,9 @@ func (p *Party) openCalSession(s CalSession, contentID string) error {
 	if ps, err := players(); err == nil && mainFeed(ps, contentID) != nil {
 		return nil // open already
 	}
+	if sessionEnds.Load() != gen {
+		return errSessionEnded
+	}
 	if setup != "" && mvDebugReady() {
 		var err error
 		for i := 0; i < 3; i++ { // right after the start its setup manager can still be loading
@@ -714,7 +718,13 @@ func (p *Party) openCalSession(s CalSession, contentID string) error {
 			}
 			log.Printf("setup %q: %v", setup, err)
 			time.Sleep(3 * time.Second)
+			if sessionEnds.Load() != gen {
+				return errSessionEnded
+			}
 		}
+	}
+	if sessionEnds.Load() != gen {
+		return errSessionEnded
 	}
 	if _, err := playerCreate(contentID, mainTitle); err != nil {
 		if _, err2 := playerCreate(contentID, "INTERNATIONAL"); err2 != nil {
@@ -805,7 +815,7 @@ func (p *Party) jumpWhenLoaded(contentID, to string) {
 				continue
 			}
 		}
-		if err := p.Jump(to); err != nil {
+		if err := p.jumpIn(to, contentID); err != nil { // that session's stream, not another one still open
 			p.SetNote(err.Error())
 		}
 		return
@@ -1225,6 +1235,9 @@ func (p *Party) startPlan(pl plan, c config) {
 		}
 	}()
 }
+
+// errSessionEnded: End session came while a session was still opening; it stays closed.
+var errSessionEnded = errors.New("Session ended")
 
 // sessionEnds counts "End session" / closing F1: a planned party still waiting for its stream stops then.
 var sessionEnds atomic.Int64
