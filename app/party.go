@@ -244,8 +244,7 @@ func (p *Party) StartTogether() error {
 	if !host {
 		return errors.New("only the host can start the party")
 	}
-	at, ok := p.relayNow()
-	if !ok {
+	if _, ok := p.relayNow(); !ok {
 		return errNotConnected
 	}
 	if !mvRunning() {
@@ -259,8 +258,16 @@ func (p *Party) StartTogether() error {
 	if feed == nil {
 		return errNoSession
 	}
-	_ = playerPause(feed.ID, true)
+	// The countdown only starts once the host is really paused on its frame.
+	if err := playerPause(feed.ID, true); err != nil {
+		return err
+	}
 	_ = playerSync(feed.ID)
+	// Relay time after the MultiViewer calls, so slow calls don't eat into the five seconds.
+	at, ok := p.relayNow()
+	if !ok {
+		return errNotConnected
+	}
 	p.mu.Lock()
 	p.countdownAt = at + 5000
 	p.mu.Unlock()
