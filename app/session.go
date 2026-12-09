@@ -216,6 +216,11 @@ func (p *Party) Jump(to string) error {
 		return errors.New("unknown jump")
 	}
 	p.mu.Lock()
+	if p.jumping != "" { // another jump got in while the players were read
+		busy := p.jumping
+		p.mu.Unlock()
+		return errors.New("still busy: " + busy)
+	}
 	p.jumping = label
 	p.mu.Unlock()
 	go func() {

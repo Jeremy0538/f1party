@@ -342,6 +342,9 @@ func (p *Party) Start(mode, code, name string) {
 	p.Leave()
 	ctx, cancel := context.WithCancel(context.Background())
 	p.mu.Lock()
+	if p.cancel != nil {
+		p.cancel() // a Start that ran at the same time: only one party keeps running
+	}
 	p.cancel = cancel
 	p.st = Status{Mode: mode, Code: code, Name: name, Status: "Connecting…", Version: version, AutoSync: !p.autoOff}
 	p.samples, p.host = nil, nil
