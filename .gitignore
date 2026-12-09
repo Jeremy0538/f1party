@@ -1,0 +1,7 @@
+dist/
+relay/node_modules/
+relay/.wrangler/
+app/build/bin/
+app/frontend/
+app/build/windows/installer/wails_tools.nsh
+app/build/windows/installer/tmp/
