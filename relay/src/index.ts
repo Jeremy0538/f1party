@@ -926,10 +926,11 @@ async function postToDiscord(req: Request, env: Env, origin: string): Promise<Re
 	if (kind !== "invite" && (!title || at < now - 600 || at > now + 60 * 86400)) return new Response("Bad request", { status: 400 });
 
 	const check = async (room: string, k: string, needHost = false) => {
-		const res = await env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(`https://room/internal/allow?kind=${k}&needHost=${needHost ? 1 : 0}`);
+		const res = await env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(`https://room/internal/allow?kind=${encodeURIComponent(k)}&needHost=${needHost ? 1 : 0}`);
 		return res.ok ? null : new Response(await res.text(), { status: res.status });
 	};
-	const refused = (await check(code, kind, kind === "invite")) || (await check("__global:" + team.id, "global"));
+	// the short cooldown per team: one post to each team the host picked, not only the first
+	const refused = (await check(code, kind + ":" + team.id, kind === "invite")) || (await check("__global:" + team.id, "global"));
 	if (refused) return refused;
 
 	const join = `[Join the party](<${origin}/join/${code}>)`;
