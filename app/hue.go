@@ -286,20 +286,37 @@ func (s *hueScene) set(v map[string]any) error {
 	return errors.Join(errs...)
 }
 func (s *hueScene) restore() error {
-	var errs []error
+	// All lights at once (a few at a time, for the bridge), so the half second a light that was off waits
+	// before going off again overlaps: on quit F1 Party waits at most 3 seconds. Each light's two requests
+	// stay in order.
+	var (
+		mu   sync.Mutex
+		errs []error
+		wg   sync.WaitGroup
+		slot = make(chan struct{}, 8)
+	)
 	for id, st := range s.lights {
-		v := map[string]any{}
-		for k, x := range st {
-			v[k] = x
-		}
-		v["on"] = true
-		e := hueRequest(s.settings, "PUT", "/lights/"+url.PathEscape(id)+"/state", v, nil)
-		if e == nil && st["on"] == false {
-			time.Sleep(500 * time.Millisecond)
-			e = hueRequest(s.settings, "PUT", "/lights/"+url.PathEscape(id)+"/state", map[string]any{"on": false, "transitiontime": 4}, nil)
-		}
-		errs = append(errs, e)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			slot <- struct{}{}
+			defer func() { <-slot }()
+			v := map[string]any{}
+			for k, x := range st {
+				v[k] = x
+			}
+			v["on"] = true
+			e := hueRequest(s.settings, "PUT", "/lights/"+url.PathEscape(id)+"/state", v, nil)
+			if e == nil && st["on"] == false {
+				time.Sleep(500 * time.Millisecond)
+				e = hueRequest(s.settings, "PUT", "/lights/"+url.PathEscape(id)+"/state", map[string]any{"on": false, "transitiontime": 4}, nil)
+			}
+			mu.Lock()
+			errs = append(errs, e)
+			mu.Unlock()
+		}()
 	}
+	wg.Wait()
 	return errors.Join(errs...)
 }
 
