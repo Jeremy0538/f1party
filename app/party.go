@@ -839,6 +839,8 @@ func (p *Party) guestLoop(ctx context.Context) {
 		setupFor     string    // content id the chosen setup was opened (or tried) for
 		pluginUntil  time.Time // the Stream Deck plugin is opening the host's session until then
 		mvStartTried bool      // MultiViewer was closed and has been started (once per party)
+		mvStartErr   string    // starting it failed: shown, and tried again after a while
+		mvStartAt    time.Time // when it was last started
 		restAt       time.Time // ask the Stream Deck plugin for its best of the rest then (after syncing)
 		pluginErr    string    // the Stream Deck plugin couldn't be asked (shown; asked again later)
 		hostContent  string    // the host's session last seen (a change = the party switched sessions)
@@ -990,14 +992,17 @@ func (p *Party) guestLoop(ctx context.Context) {
 				} else if time.Now().Before(pluginUntil) {
 					status = "Your Stream Deck is starting MultiViewer…"
 				}
-			case known && !mvStartTried:
-				mvStartTried = true
+			case known && (!mvStartTried || (mvStartErr != "" && time.Since(mvStartAt) > 30*time.Second)):
+				mvStartTried, mvStartAt, mvStartErr = true, time.Now(), ""
 				if err := mvStart(); err != nil {
-					status = err.Error()
+					mvStartErr = err.Error()
 				}
 			}
 			if mvStartTried && status == errMVOffline.Error() {
 				status = "Starting MultiViewer…"
+				if mvStartErr != "" {
+					status = mvStartErr
+				}
 			}
 			report()
 			continue
@@ -1114,8 +1119,8 @@ func (p *Party) guestLoop(ctx context.Context) {
 		p.mu.Lock()
 		busy, done := p.setupBusy, p.setupDone
 		p.mu.Unlock()
-		if done != "" && done == host.ContentID {
-			setupFor = done
+		if done != "" && done == host.ContentID && setupFor != done {
+			setupFor, setupAt = done, time.Now() // the Open button opened it: its streams still appear one by one
 		}
 		if feed == nil && !busy && setup != "" && setup != setupStreamDeck && setupFor != host.ContentID {
 			if debugFor != host.ContentID {
@@ -1148,6 +1153,12 @@ func (p *Party) guestLoop(ctx context.Context) {
 				setupFor = "nodebug:" + host.ContentID
 				log.Printf("guest: MultiViewer has no debug port: only F1 Live, not setup %q", setup)
 			}
+		}
+		if feed == nil && busy {
+			// the Open button is starting MultiViewer and opening its setup: no F1 Live of our own next to it
+			status = "Opening your setup…"
+			report()
+			continue
 		}
 		if feed == nil {
 			status = "Opening the host's session…"
