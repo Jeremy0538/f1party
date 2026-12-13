@@ -67,7 +67,7 @@ func pushOnce() (up, wait time.Duration) {
 	h.Set("X-F1P-Id", persistentID())
 	h.Set("X-F1P-Secret", presenceSecret())
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	c, res, err := websocket.Dial(ctx, u, &websocket.DialOptions{HTTPHeader: h})
+	c, res, err := websocket.Dial(ctx, u, &websocket.DialOptions{HTTPHeader: h, HTTPClient: relayWSClient})
 	cancel()
 	if err != nil {
 		if res != nil && (res.StatusCode == 404 || res.StatusCode == 426) {

@@ -84,6 +84,14 @@ func (p *Party) AskFriend(id string) {
 	p.checkFriends()
 }
 
+// forgetOffer: a friend was removed; our request from this party no longer stands (or both still-open
+// requests would make you friends again at once). Asking again makes a new one.
+func (p *Party) forgetOffer(id string) {
+	p.mu.Lock()
+	delete(p.offers, id)
+	p.mu.Unlock()
+}
+
 // DeclineFriend: turn down someone's friend request (for this party; they can't ask again until the next one).
 func (p *Party) DeclineFriend(id string) {
 	p.mu.Lock()

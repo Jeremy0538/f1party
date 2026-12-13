@@ -244,8 +244,7 @@ func (p *Party) StartTogether() error {
 	if !host {
 		return errors.New("only the host can start the party")
 	}
-	at, ok := p.relayNow()
-	if !ok {
+	if _, ok := p.relayNow(); !ok {
 		return errNotConnected
 	}
 	if !mvRunning() {
@@ -259,8 +258,16 @@ func (p *Party) StartTogether() error {
 	if feed == nil {
 		return errNoSession
 	}
-	_ = playerPause(feed.ID, true)
+	// The countdown only starts once the host is really paused on its frame.
+	if err := playerPause(feed.ID, true); err != nil {
+		return err
+	}
 	_ = playerSync(feed.ID)
+	// Relay time after the MultiViewer calls, so slow calls don't eat into the five seconds.
+	at, ok := p.relayNow()
+	if !ok {
+		return errNotConnected
+	}
 	p.mu.Lock()
 	p.countdownAt = at + 5000
 	p.mu.Unlock()
@@ -330,11 +337,18 @@ func (p *Party) Snapshot() Status {
 
 func (p *Party) set(f func(s *Status)) { p.mu.Lock(); f(&p.st); p.mu.Unlock() }
 
+// relayWSClient: the relay connections carry our id and secret, so they never follow a redirect elsewhere
+// (Go would send those headers along). The relay itself never redirects.
+var relayWSClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
 func (p *Party) Start(mode, code, name string) {
 	log.Printf("party: %s of %s", mode, code)
 	p.Leave()
 	ctx, cancel := context.WithCancel(context.Background())
 	p.mu.Lock()
+	if p.cancel != nil {
+		p.cancel() // a Start that ran at the same time: only one party keeps running
+	}
 	p.cancel = cancel
 	p.st = Status{Mode: mode, Code: code, Name: name, Status: "Connecting…", Version: version, AutoSync: !p.autoOff}
 	p.samples, p.host = nil, nil
@@ -405,7 +419,7 @@ func (p *Party) connLoop(ctx context.Context, mode, code, name string) {
 		h.Set("X-F1P-Id", p.id)
 		h.Set("X-F1P-Secret", presenceSecret())
 		dctx, dcancel := context.WithTimeout(ctx, 10*time.Second)
-		c, _, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPHeader: h})
+		c, _, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPHeader: h, HTTPClient: relayWSClient})
 		dcancel()
 		if err != nil {
 			p.set(func(s *Status) { s.Connected = false; s.Status = "Can't reach the party server, retrying…" })
@@ -655,14 +669,18 @@ func (p *Party) hostLoop(ctx context.Context) {
 			// relay keeps it for guests who join later.
 			p.hostProposals()
 			fs := lastSent
-			if fs.T == "" {
-				fs = FeedState{T: "state", None: true}
+			p.mu.Lock()
+			ended := p.ended
+			p.mu.Unlock()
+			if fs.T == "" || ended {
+				// After End session (which can close MultiViewer) the guests still have to hear it ended.
+				fs = FeedState{T: "state", None: true, Ended: ended}
 			}
 			p.mu.Lock()
 			fs.PlanDone = append([]string(nil), p.planDone...)
 			p.mu.Unlock()
 			fs.Plans = hostPlans()
-			if clockOK && (plansKey(fs) != plansKey(lastSent) || lastSent.T == "") {
+			if clockOK && (plansKey(fs) != plansKey(lastSent) || lastSent.T == "" || fs.Ended != lastSent.Ended || fs.None != lastSent.None) {
 				p.send(fs)
 				lastSent, lastSentAt = fs, time.Now()
 			}
@@ -821,6 +839,8 @@ func (p *Party) guestLoop(ctx context.Context) {
 		setupFor     string    // content id the chosen setup was opened (or tried) for
 		pluginUntil  time.Time // the Stream Deck plugin is opening the host's session until then
 		mvStartTried bool      // MultiViewer was closed and has been started (once per party)
+		mvStartErr   string    // starting it failed: shown, and tried again after a while
+		mvStartAt    time.Time // when it was last started
 		restAt       time.Time // ask the Stream Deck plugin for its best of the rest then (after syncing)
 		pluginErr    string    // the Stream Deck plugin couldn't be asked (shown; asked again later)
 		hostContent  string    // the host's session last seen (a change = the party switched sessions)
@@ -972,14 +992,17 @@ func (p *Party) guestLoop(ctx context.Context) {
 				} else if time.Now().Before(pluginUntil) {
 					status = "Your Stream Deck is starting MultiViewer…"
 				}
-			case known && !mvStartTried:
-				mvStartTried = true
+			case known && (!mvStartTried || (mvStartErr != "" && time.Since(mvStartAt) > 30*time.Second)):
+				mvStartTried, mvStartAt, mvStartErr = true, time.Now(), ""
 				if err := mvStart(); err != nil {
-					status = err.Error()
+					mvStartErr = err.Error()
 				}
 			}
 			if mvStartTried && status == errMVOffline.Error() {
 				status = "Starting MultiViewer…"
+				if mvStartErr != "" {
+					status = mvStartErr
+				}
 			}
 			report()
 			continue
@@ -1047,6 +1070,9 @@ func (p *Party) guestLoop(ctx context.Context) {
 			// "End session": this guest stopped watching; the next session the host opens brings it back.
 			// Forget what was opened for it, so Watch again opens the setup (or the plugin) again.
 			setupFor, pluginUntil, pluginRetry, creatingAt = "", time.Time{}, time.Time{}, time.Time{}
+			p.mu.Lock()
+			p.setupDone = "" // its streams closed: an Open from before doesn't count for Watch again
+			p.mu.Unlock()
 			p.set(func(s *Status) { s.Feed = nil })
 			status = "You stopped watching this session"
 			report()
@@ -1093,11 +1119,9 @@ func (p *Party) guestLoop(ctx context.Context) {
 			restAt = time.Time{}
 			go pluginRefreshRest()
 		}
-		p.mu.Lock()
-		busy, done := p.setupBusy, p.setupDone
-		p.mu.Unlock()
-		if done != "" && done == host.ContentID {
-			setupFor = done
+		busy, opened := p.takeSetupDone(host.ContentID)
+		if opened {
+			setupFor, setupAt = host.ContentID, time.Now() // the Open button opened it: its streams still appear one by one
 		}
 		if feed == nil && !busy && setup != "" && setup != setupStreamDeck && setupFor != host.ContentID {
 			if debugFor != host.ContentID {
@@ -1130,6 +1154,12 @@ func (p *Party) guestLoop(ctx context.Context) {
 				setupFor = "nodebug:" + host.ContentID
 				log.Printf("guest: MultiViewer has no debug port: only F1 Live, not setup %q", setup)
 			}
+		}
+		if feed == nil && busy {
+			// the Open button is starting MultiViewer and opening its setup: no F1 Live of our own next to it
+			status = "Opening your setup…"
+			report()
+			continue
 		}
 		if feed == nil {
 			status = "Opening the host's session…"
@@ -1669,6 +1699,10 @@ func cleanHostState(fs *FeedState) bool {
 	if fs.ContentID != "" && !plainID(fs.ContentID, 40) {
 		return false
 	}
+	// A state with a stream needs its id (an empty one would close every stream) and the moment it was read.
+	if !fs.None && (fs.ContentID == "" || fs.At <= 0) {
+		return false
+	}
 	if fs.NewHost != "" && !plainID(fs.NewHost, 16) {
 		fs.NewHost = ""
 	}
@@ -1729,4 +1763,16 @@ func (l *switchLimit) allow(now time.Time) bool {
 	}
 	l.at = append(l.at, now)
 	return true
+}
+
+// takeSetupDone: whether the Open button is still opening a setup (busy), and whether it finished opening one
+// for content (opened). A finished Open counts once: taken here, so the grace for its streams to appear starts
+// only for that Open, not again for an old one after End session and Watch again.
+func (p *Party) takeSetupDone(content string) (busy, opened bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if content != "" && p.setupDone == content {
+		p.setupDone, opened = "", true
+	}
+	return p.setupBusy, opened
 }

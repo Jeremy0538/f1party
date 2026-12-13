@@ -117,6 +117,7 @@ func checkNotifications(c config) {
 	calendar.Lock()
 	type hit struct {
 		s    CalSession
+		m    CalMeeting // copied under the lock: the calendar's map can change once it is released
 		lead int
 	}
 	var due []hit
@@ -129,15 +130,14 @@ func checkNotifications(c config) {
 			at := time.Duration(l) * time.Minute
 			if left <= at && left > at-leadWindow {
 				if _, done := notified.LoadOrStore(fmt.Sprintf("%d/%d", s.Key, l), true); !done {
-					due = append(due, hit{s, l})
+					due = append(due, hit{s, calendar.meetings[s.Meeting], l})
 				}
 			}
 		}
 	}
-	meetings := calendar.meetings
 	calendar.Unlock()
 	for _, h := range due {
-		s, m := h.s, meetings[h.s.Meeting]
+		s, m := h.s, h.m
 		title := fmt.Sprintf("%s starts %s", s.Name, leadText(h.lead))
 		if h.lead == 0 {
 			title = s.Name + " is starting"

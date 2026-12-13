@@ -52,7 +52,9 @@ func f1PagesOf(year int) map[string]string {
 	}
 	p, err := fetchF1Pages(year)
 	if err != nil && f1Pages.byYear[year] != nil {
-		return f1Pages.byYear[year] // keep the last good list
+		// keep the last good list, and try again in a few minutes (not once per race of the season)
+		f1Pages.at[year] = time.Now().Add(-12*time.Hour + 5*time.Minute)
+		return f1Pages.byYear[year]
 	}
 	f1Pages.byYear[year], f1Pages.at[year] = p, time.Now()
 	if err != nil { // try again in a few minutes, not every time the list opens

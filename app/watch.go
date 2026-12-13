@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -143,7 +144,9 @@ func keptNow() (top, keep []string) {
 
 // kept: an onboard that always stays: its team is one of the top teams, or its driver is chosen.
 func kept(team, code string, top, keep []string) bool {
-	eq := func(v string) func(string) bool { return func(x string) bool { return v != "" && strings.EqualFold(x, v) } }
+	eq := func(v string) func(string) bool {
+		return func(x string) bool { return v != "" && strings.EqualFold(x, v) }
+	}
 	return slices.ContainsFunc(top, eq(team)) || slices.ContainsFunc(keep, eq(code))
 }
 
@@ -536,8 +539,9 @@ func watchLoop() {
 				case lap < battleLap: // another race, or a replay went back
 					battleLap = lap
 				case lap >= battleLap+every:
-					battleLap = lap
-					updateBattle()
+					if updateBattle() {
+						battleLap = lap // failed (a window not ready): tried again on the next tick
+					}
 				}
 			}
 		}
@@ -557,7 +561,7 @@ type timing struct {
 		} `json:"Lines"`
 	} `json:"TimingData"`
 	DriverList map[string]struct {
-		TeamName string `json:"TeamName"`
+		TeamName   string `json:"TeamName"`
 		Tla        string `json:"Tla"`
 		LastName   string `json:"LastName"`
 		TeamColour string `json:"TeamColour"`
@@ -930,11 +934,11 @@ func killApp(process string) {
 	case "darwin":
 		cmd = exec.Command("osascript", "-e", `quit app "`+process+`"`)
 	default:
-		pat := strings.ToLower(process)
 		if process == uf1Process {
-			pat = uf1Pattern
+			signalProgram(uf1Pattern, syscall.SIGTERM)
+			return
 		}
-		cmd = exec.Command("pkill", "-f", pat)
+		cmd = exec.Command("pkill", "-f", strings.ToLower(process))
 	}
 	detach(cmd)
 	_ = cmd.Run()
