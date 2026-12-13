@@ -106,23 +106,19 @@ Three levels, each one a step closer to your friends:
    straight to master.
 
 - Never push to someone else's own branch. An agent works on the branch of the person it works for.
-- CodeRabbit review is required for everyone, people and agents alike. Code reaches dev and master only
-  through a pull request: your branch into dev, and dev into master. Never push or merge into dev or master
-  directly, also not with a local `git merge` + push, because that skips the review and still publishes a
-  build.
-- Wait until CodeRabbit has finished its review before you merge. A pull request merged while the review is
-  still running gets no review ("Review failed: the pull request is closed"). Check each of its points
-  against the code, fix the real ones on your branch, answer it in the pull request, and merge only when
-  every point is fixed or answered.
+- Every change gets a review, people and agents alike. Code reaches dev and master only through a pull
+  request: your branch into dev, and dev into master. Never push or merge into dev or master directly, also
+  not with a local `git merge` + push, because that skips the review and still publishes a build.
+- Review: ask a teammate, or run `/code-review` in Claude Code on the pull request. Check each point against
+  the code, fix the real ones on your branch, answer the rest in the pull request, and merge only when every
+  point is fixed or answered.
 - The app checks (tests and a build on Windows and Linux) run on a pull request only once it has the label
-  `ready`. Add it when CodeRabbit is done and every point is fixed or answered (`gh pr edit <n> --add-label
+  `ready`. Add it when the review is done and every point is fixed or answered (`gh pr edit <n> --add-label
   ready`), then merge when the checks pass. Run `go vet` and `go test` yourself before every push.
-- Review rounds: fix real bugs that CodeRabbit finds. A new round of edge cases on code that was just fixed
-  is answered in the pull request, not fixed again and again; after two rounds, only fix what is clearly a bug.
-- Only when CodeRabbit is down or does not review at all may the repo owner allow a merge without it. Say so
-  in the pull request.
-- GitHub enforces this on master (branch protection, admins included): a push to master is refused, and a
-  pull request into master can only be merged once the CodeRabbit check has passed.
+- Review rounds: fix real bugs. A new round of edge cases on code that was just fixed is answered in the pull
+  request, not fixed again and again; after two rounds, only fix what is clearly a bug.
+- GitHub enforces this on master (branch protection, admins included): a push to master is refused, and
+  changes only arrive through a pull request.
 - The relay deploys itself with the branch (see Releases and deploy): dev -> test relay, master -> live relay.
   Relay changes must keep older apps working, because a release only follows later.
 
