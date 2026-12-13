@@ -660,6 +660,7 @@ func jsonText(v any) string {
 // one of your setups, or just F1 Live. contentID "" = the live session (the plugin finds it itself, otherwise
 // F1 TV's home page says which content it is).
 func (p *Party) openCalSession(s CalSession, contentID string) error {
+	gen := sessionEnds.Load() // End session while this waits: nothing opens afterwards
 	setup := p.OpenSetup()
 	if setup == setupStreamDeck {
 		return pluginOpen(sessionKind(s.Type+" "+s.Name), contentID)
@@ -706,6 +707,9 @@ func (p *Party) openCalSession(s CalSession, contentID string) error {
 	if ps, err := players(); err == nil && mainFeed(ps, contentID) != nil {
 		return nil // open already
 	}
+	if sessionEnds.Load() != gen {
+		return errSessionEnded
+	}
 	if setup != "" && mvDebugReady() {
 		var err error
 		for i := 0; i < 3; i++ { // right after the start its setup manager can still be loading
@@ -714,7 +718,13 @@ func (p *Party) openCalSession(s CalSession, contentID string) error {
 			}
 			log.Printf("setup %q: %v", setup, err)
 			time.Sleep(3 * time.Second)
+			if sessionEnds.Load() != gen {
+				return errSessionEnded
+			}
 		}
+	}
+	if sessionEnds.Load() != gen {
+		return errSessionEnded
 	}
 	if _, err := playerCreate(contentID, mainTitle); err != nil {
 		if _, err2 := playerCreate(contentID, "INTERNATIONAL"); err2 != nil {
@@ -805,7 +815,7 @@ func (p *Party) jumpWhenLoaded(contentID, to string) {
 				continue
 			}
 		}
-		if err := p.Jump(to); err != nil {
+		if err := p.jumpIn(to, contentID); err != nil { // that session's stream, not another one still open
 			p.SetNote(err.Error())
 		}
 		return
@@ -834,6 +844,10 @@ func planWhen(s CalSession, at int64) (int64, bool, error) {
 // Plan a watch party for a session: live at its start, or a replay at a time you pick (at = unix seconds).
 // code: the party you host now (its guests come along when it starts), or "" for a new party.
 func Plan(key int, at int64, name, code string) (*plan, error) {
+	// one at a time: two requests at once (a double click, a proposal accepted while planning it yourself)
+	// would both find no plan yet and both post the announcement
+	planMu.Lock()
+	defer planMu.Unlock()
 	s, m, ok := calSession(key)
 	if !ok {
 		return nil, errors.New("unknown session")
@@ -873,7 +887,12 @@ func Plan(key int, at int64, name, code string) (*plan, error) {
 	return pl, nil
 }
 
+// planMu: held while a plan is checked, announced and saved, so it is announced once.
+var planMu sync.Mutex
+
 func Unplan(id string) {
+	planMu.Lock()
+	defer planMu.Unlock()
 	updateConfig(func(c *config) {
 		var keep []plan
 		for _, x := range c.Plans {
@@ -938,13 +957,13 @@ func (p *Party) runPlans() {
 		}
 		now := time.Now()
 		var due *plan
-		drop := map[string]bool{} // plan ids to remove
-		upd := map[string]plan{}  // plan ids with new flags
+		drop := map[string]int64{} // plan ids to remove, with the time they were planned for
+		upd := map[string]plan{}   // plan ids with new flags
 		for _, pl := range c.Plans {
 			at := time.Unix(pl.At, 0)
 			switch {
 			case now.After(at.Add(30 * time.Minute)):
-				drop[pl.ID] = true // missed
+				drop[pl.ID] = pl.At // missed
 			case !now.Before(at.Add(-planLead(pl))):
 				// its time: ask first (a notification and a question in the window); nothing opens by itself.
 				// One at a time: a second one at the same moment is asked after the first is answered.
@@ -958,10 +977,7 @@ func (p *Party) runPlans() {
 				}
 			case !pl.Announced && len(discordDests()) > 0 && now.Before(at.Add(-remindBefore)):
 				// planned without a team (or a Discord channel didn't answer): post it where it isn't yet
-				if err := announceTo(&pl, cleanName(c.Name)); err != nil {
-					log.Printf("plan announcement: %v", err)
-				}
-				upd[pl.ID] = pl
+				announceLater(pl.ID, pl.At, cleanName(c.Name))
 			case !pl.Reminded && now.After(at.Add(-remindBefore)):
 				if err := toAllDests(func(d string) error { return remindPlan(d, cleanName(c.Name), &pl) }); err != nil {
 					log.Printf("plan reminder: %v", err)
@@ -976,7 +992,7 @@ func (p *Party) runPlans() {
 			updateConfig(func(cc *config) {
 				var keep []plan
 				for _, x := range cc.Plans {
-					if drop[x.ID] {
+					if at, ok := drop[x.ID]; ok && at == x.At { // not when it was moved meanwhile
 						continue
 					}
 					if u, ok := upd[x.ID]; ok && u.At == x.At {
@@ -1077,6 +1093,32 @@ func (p *Party) AnswerPlan(id string, at int64, open bool) error {
 		log.Printf("plan %q: not opened (Not now)", pl.Title)
 	}
 	return nil
+}
+
+// announceLater posts a saved plan where it isn't yet and saves that at once, under planMu, from the plan
+// as it is now: Plan may have announced or moved it since runPlans read the config.
+func announceLater(id string, at int64, name string) {
+	planMu.Lock()
+	defer planMu.Unlock()
+	plans := loadConfig().Plans
+	i := slices.IndexFunc(plans, func(x plan) bool { return x.ID == id && x.At == at })
+	if i < 0 {
+		return
+	}
+	pl := plans[i]
+	if pl.Announced {
+		return
+	}
+	if err := announceTo(&pl, name); err != nil {
+		log.Printf("plan announcement: %v", err)
+	}
+	updateConfig(func(c *config) {
+		for j := range c.Plans {
+			if c.Plans[j].ID == id && c.Plans[j].At == at {
+				c.Plans[j].Announced, c.Plans[j].AnnouncedTo = pl.Announced, pl.AnnouncedTo
+			}
+		}
+	})
 }
 
 // announceTo posts the plan to the Discord channels it isn't on yet; Announced once it is on all of them.
@@ -1193,6 +1235,9 @@ func (p *Party) startPlan(pl plan, c config) {
 		}
 	}()
 }
+
+// errSessionEnded: End session came while a session was still opening; it stays closed.
+var errSessionEnded = errors.New("Session ended")
 
 // sessionEnds counts "End session" / closing F1: a planned party still waiting for its stream stops then.
 var sessionEnds atomic.Int64

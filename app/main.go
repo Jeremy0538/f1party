@@ -57,8 +57,20 @@ func envOr(k, def string) string {
 func main() {
 	openLog()
 	afterUpdate(os.Args[1:])
+	// Started by Windows at sign-in (startup_windows.go): quietly in the tray, no window, no party, nothing
+	// opened. Only on Windows, where the tray keeps F1 Party reachable.
+	atSignIn := goruntime.GOOS == "windows" && hasStartupArg(os.Args[1:])
+	if atSignIn {
+		log.Printf("started at sign-in: in the tray")
+		windowHide.Store(true)
+	}
+	go startupRefresh() // the sign-in entry follows F1 Party when it was moved
 	cfg := loadConfig()
 	party := NewParty(cfg.Name, setupChoice(cfg.Setup))
+	measureParty = party
+	if cfg.Measure {
+		measureSet(true)
+	}
 	go party.watchUpdates()
 	go party.watchPresence()
 	migrateTeams()
@@ -81,6 +93,7 @@ func main() {
 		if appCtx != nil {
 			wruntime.WindowShow(appCtx)
 			wruntime.WindowUnminimise(appCtx)
+			windowHide.Store(false)
 			wruntime.Show(appCtx)
 		}
 	}
@@ -149,6 +162,7 @@ func main() {
 	joinArg := func(args []string) {
 		for _, a := range args {
 			if code := joinCode(a); code != "" {
+				markExplicitJoin() // before the start: the automatic rejoin can't replace this party any more
 				if s := party.Snapshot(); s.Code == code {
 					return
 				}
@@ -187,11 +201,13 @@ func main() {
 		Height:           660,
 		MinWidth:         680,
 		MinHeight:        480,
+		StartHidden:      atSignIn,
 		BackgroundColour: &options.RGBA{R: 15, G: 17, B: 21, A: 255},
-		AssetServer: &assetserver.Options{Handler: newHandler(party, func() { wruntime.Quit(appCtx) }, func(u string) { wruntime.BrowserOpenURL(appCtx, u) },
+		AssetServer: &assetserver.Options{Handler: newHandler(party, func() { markQuitting(); wruntime.Quit(appCtx) }, func(u string) { wruntime.BrowserOpenURL(appCtx, u) },
 			func(text string) error { return wruntime.ClipboardSetText(appCtx, text) }, hostAndInvite)},
 		OnStartup: func(ctx context.Context) {
 			appCtx = ctx
+			windowMinimised = func() bool { return wruntime.WindowIsMinimised(ctx) }
 			restartAfterUpdate = func() { markQuitting(); wruntime.Quit(appCtx) }
 			setupNotifications(ctx, show)
 			// opened again from the tray: look for updates then (F1 Party doesn't check on a timer)
@@ -203,6 +219,8 @@ func main() {
 				go joinArg(os.Args[1:])
 			case hasGroupArg(os.Args[1:]):
 				go func() { groupArg(os.Args[1:]); rejoinLast(party) }()
+			case atSignIn:
+				// no rejoining the last party at sign-in: that could open MultiViewer or host a party
 			default:
 				go rejoinLast(party)
 			}
@@ -211,14 +229,18 @@ func main() {
 		OnBeforeClose: func(ctx context.Context) bool {
 			if keepRunningOnClose() {
 				wruntime.WindowHide(ctx)
+				windowHide.Store(true)
 				return true
 			}
 			return false
 		},
-		OnShutdown: func(context.Context) { party.Quit(); stopTray(); taskbarRestore() },
+		OnShutdown: func(context.Context) { party.Quit(); quitFlags(); stopTray(); taskbarRestore(); measureSet(false) },
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "nl.jeremyklootwijk.f1party",
 			OnSecondInstanceLaunch: func(d options.SecondInstanceData) { // already running: bring it to the front
+				if hasStartupArg(d.Args) {
+					return // Windows' sign-in start while it already runs: stay as it is
+				}
 				show()
 				checkUpdateSoon() // started again: counts as starting, for the update check
 				checkAppVersionsSoon()
@@ -230,7 +252,9 @@ func main() {
 			},
 		},
 		Windows: &windows.Options{Theme: windows.Dark},
-		Mac:     &mac.Options{Appearance: mac.NSAppearanceNameDarkAqua, About: &mac.AboutInfo{Title: "F1 Party", Message: "Version " + version}},
+		Mac: &mac.Options{Appearance: mac.NSAppearanceNameDarkAqua, About: &mac.AboutInfo{Title: "F1 Party", Message: "Version " + version},
+			// macOS hands an opened f1party:// link to the app here, not on the command line
+			OnUrlOpen: func(u string) { show(); go joinArg([]string{u}); go groupArg([]string{u}) }},
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -765,6 +789,9 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 	mux.HandleFunc("POST /api/friend/remove", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ ID string }
 		json.NewDecoder(r.Body).Decode(&in)
+		// the offer first: a checkFriends in between then sees either the friend still saved or no offer,
+		// never the friend gone with the offer still there (which would make them friends again)
+		party.forgetOffer(in.ID)
 		RemoveFriend(in.ID)
 		unfriendOnRelay(in.ID) // they lose you as a friend too
 		pokePeople()
@@ -786,6 +813,8 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 	})
 	// Settings (the gear at the top right).
 	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, settingsView()) })
+	// Measurement mode (measure.go): open the folder with the logs.
+	mux.HandleFunc("POST /api/measure/open", func(w http.ResponseWriter, r *http.Request) { replyErr(w, measureOpenFolder()) })
 	mux.HandleFunc("POST /api/settings", func(w http.ResponseWriter, r *http.Request) {
 		var raw map[string]any
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
@@ -840,7 +869,10 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 	mux.HandleFunc("POST /api/update/testbuilds", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ On bool }
 		json.NewDecoder(r.Body).Decode(&in)
-		updateConfig(func(c *config) { c.TestBuilds = in.On })
+		if err := updateConfig(func(c *config) { c.TestBuilds = in.On }); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		updateCheckedAt.Store(time.Now().Unix())
 		writeJSON(w, party.CheckUpdateNow())
 	})
@@ -870,6 +902,18 @@ func writeJSON(w http.ResponseWriter, v any) {
 func hasGroupArg(args []string) bool {
 	for _, a := range args {
 		if groupToken(a) != "" || friendLinkToken(a) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// startupArg: the argument the sign-in entry starts F1 Party with (startup_windows.go).
+const startupArg = "--startup"
+
+func hasStartupArg(args []string) bool {
+	for _, a := range args {
+		if a == startupArg {
 			return true
 		}
 	}
@@ -948,6 +992,7 @@ type config struct {
 	Notify         string         `json:"notify,omitempty"`         // calendar notifications: "", "main" or "all"
 	NotifySessions []int          `json:"notifySessions,omitempty"` // single sessions with their bell on         // the party you were in, to rejoin after a restart
 	AutoSyncOff    bool           `json:"autoSyncOff,omitempty"`    // a guest only syncs on "Sync to host" (auto-sync is on by default)
+	Measure        bool           `json:"measure,omitempty"`        // Settings → System check → Record measurements (measure.go)
 	TestBuilds     bool           `json:"testBuilds,omitempty"`     // Settings → Updates → Get test builds (pre-releases from dev)
 	// Settings (the gear at the top right)
 	DesktopOff         bool              `json:"desktopOff,omitempty"`         // open on the desktop that happens to show
@@ -1058,6 +1103,11 @@ func endParty(party *Party) {
 
 // rejoinLast: on start-up, back into the last party if the app closed less than rejoinWindow ago.
 func rejoinLast(party *Party) {
+	explicitJoinMu.Lock()
+	defer explicitJoinMu.Unlock()
+	if explicitJoin {
+		return // an invite link was opened (macOS hands it over while the app starts): that party wins
+	}
 	c := loadConfig()
 	if c.Last == nil || c.Last.Code == "" || time.Since(time.Unix(c.Last.At, 0)) > rejoinWindow {
 		return
@@ -1068,24 +1118,81 @@ func rejoinLast(party *Party) {
 	party.Rejoin(c.Last.Code, cleanName(c.Name), c.Last.Host)
 }
 
+// explicitJoin: an invite link was opened. The automatic rejoin of the last party checks it and rejoins under
+// the same lock, so it either comes before the link's join (which then replaces it) or not at all.
+var (
+	explicitJoinMu sync.Mutex
+	explicitJoin   bool
+)
+
+func markExplicitJoin() {
+	explicitJoinMu.Lock()
+	explicitJoin = true
+	explicitJoinMu.Unlock()
+}
+
 // updateConfig changes some settings and keeps the others.
 // One change at a time: several parts of the app update the settings (the party every 15 s, the calendar,
 // the window), and two at once would each write back what they read and lose the other's change.
-func updateConfig(f func(c *config)) {
+// updateConfig reads the settings, changes them and saves them. An error means nothing was saved.
+func updateConfig(f func(c *config)) error {
 	configMu.Lock()
 	defer configMu.Unlock()
 	c, err := readConfig()
-	for try := 0; err != nil && try < 5; try++ { // held open for a moment: try again
+	for try := 0; err != nil && !damagedJSON(err) && try < 5; try++ { // held open for a moment: try again
 		time.Sleep(100 * time.Millisecond)
 		c, err = readConfig()
+	}
+	if err != nil && damagedJSON(err) {
+		// A damaged file used to block every save for good (no id for the relay: "Bad request", test
+		// builds switching themselves off, a name that never stuck). It is never written over: it moves
+		// aside as a copy, config.json.damaged-<time>, and the last good copy (config.json.bak) takes its place.
+		c, err = recoverConfig(c, err)
 	}
 	if err != nil {
 		// never write over settings that couldn't be read: that would wipe the webhook, setup, plans...
 		log.Printf("settings not saved, the file can't be read: %v", err)
-		return
+		return fmt.Errorf("settings couldn't be saved: %v", err)
 	}
 	f(&c)
-	saveConfig(c)
+	return saveConfig(c)
+}
+
+// damagedJSON: the settings file was read but isn't valid settings (cut off, empty, a wrong type).
+func damagedJSON(err error) bool {
+	var syn *json.SyntaxError
+	var typ *json.UnmarshalTypeError
+	return errors.As(err, &syn) || errors.As(err, &typ) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+// recoverConfig: keep the damaged file under another name and go on with the best settings left: the
+// last good copy, else what could still be read of a file with one wrong value, else a fresh start.
+func recoverConfig(partial config, readErr error) (config, error) {
+	p, err := configPath()
+	if err != nil {
+		return config{}, err
+	}
+	// copied, not moved: the file stays in place until the save after this replaces it in one step, so a
+	// save that fails (a full disk) leaves the damaged file and its backup for the next try
+	aside := fmt.Sprintf("%s.damaged-%d", p, time.Now().Unix())
+	b, err := os.ReadFile(p)
+	if err == nil {
+		err = os.WriteFile(aside, b, 0o600)
+	}
+	if err != nil {
+		return config{}, fmt.Errorf("%v (and it couldn't be kept aside: %v)", readErr, err)
+	}
+	var typ *json.UnmarshalTypeError
+	c, how := config{}, "a fresh start"
+	if b, err := os.ReadFile(p + ".bak"); err == nil && json.Unmarshal(b, &c) == nil {
+		how = "the last good copy"
+	} else if c = partial; errors.As(readErr, &typ) {
+		how = "what could be read (one value was dropped)"
+	} else {
+		c = config{}
+	}
+	log.Printf("settings file was damaged (%v): kept as %s, going on with %s", readErr, filepath.Base(aside), how)
+	return c, nil
 }
 
 var configMu sync.Mutex
@@ -1099,7 +1206,15 @@ func configPath() (string, error) {
 }
 
 func loadConfig() config {
-	c, _ := readConfig()
+	c, err := readConfig()
+	if err != nil && damagedJSON(err) { // until the next save moves it aside: read the last good copy
+		if p, perr := configPath(); perr == nil {
+			var bak config
+			if b, rerr := os.ReadFile(p + ".bak"); rerr == nil && json.Unmarshal(b, &bak) == nil {
+				return bak
+			}
+		}
+	}
 	return c
 }
 
@@ -1121,25 +1236,35 @@ func readConfig() (config, error) {
 	return c, json.Unmarshal(b, &c)
 }
 
-func saveConfig(c config) {
+func saveConfig(c config) error {
 	p, err := configPath()
 	if err != nil {
-		return
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil && !errors.Is(err, os.ErrExist) {
-		return
+		return err
 	}
 	// written next to it and then swapped in, so nobody ever reads a half-written file. Only you may read it:
 	// it holds the app's secret and the Discord webhooks (#22); an older file gets that too on its next save.
 	b, _ := json.Marshal(c)
 	tmp := p + ".tmp"
 	os.Remove(tmp)
-	if os.WriteFile(tmp, b, 0o600) != nil {
-		return
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
 	}
 	if os.Rename(tmp, p) != nil { // the file held open for a moment (a virus scanner): write it in place
 		os.Remove(tmp)
-		_ = os.WriteFile(p, b, 0o600)
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			return err
+		}
 		_ = os.Chmod(p, 0o600)
 	}
+	// the last good copy, for when the file itself gets damaged (see recoverConfig)
+	// (written next to it and swapped in, so a failed write never spoils the previous copy)
+	if os.WriteFile(p+".bak.tmp", b, 0o600) == nil {
+		if os.Rename(p+".bak.tmp", p+".bak") != nil {
+			os.Remove(p + ".bak.tmp")
+		}
+	}
+	return nil
 }

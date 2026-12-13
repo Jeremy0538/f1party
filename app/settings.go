@@ -5,6 +5,7 @@ package main
 // simply not offered.
 
 import (
+	"log"
 	"runtime"
 	"slices"
 	"strings"
@@ -23,10 +24,12 @@ func settingsView() map[string]any {
 		setups = append(setups, s.Name)
 	}
 	bm1, bm2 := battleMax()
+	startOn, startBlocked := startupState()
 	v := map[string]any{
 		"windows": runtime.GOOS == "windows",
 		"desktops": desktopsSupported(),
 		// General
+		"startup": startOn, "startupBlocked": startBlocked, "startupOK": startupSupported(),
 		"name": c.Name, "pic": picVersion(c.Pic), "desktop": !c.DesktopOff, "desktopName": name, "taskbar": c.Taskbar, "autoSync": !c.AutoSyncOff,
 		// Sessions
 		"openWith": openWithOf(c.Setup), "plugin": pluginInfo(),
@@ -41,6 +44,8 @@ func settingsView() map[string]any {
 		"battleMax1": bm1, "battleMax2": bm2,
 		// Close F1
 		"closeMv": !c.CloseMVOff, "closeUf1": !c.CloseUf1Off, "closeDesktop": c.CloseDesktop,
+		// System check
+		"measure": c.Measure, "measureInfo": measureInfo(),
 	}
 	if settingsExtra != nil {
 		settingsExtra(v)
@@ -82,6 +87,8 @@ type settingsIn struct {
 	CloseMv       *bool
 	CloseUf1      *bool
 	CloseDesktop  *bool
+	Measure       *bool
+	Startup       *bool
 }
 
 func clip(s string, n int) string {
@@ -183,6 +190,7 @@ func applySettings(in settingsIn, party *Party) {
 		set(&c.CloseMVOff, in.CloseMv, true)
 		set(&c.CloseUf1Off, in.CloseUf1, true)
 		set(&c.CloseDesktop, in.CloseDesktop, false)
+		set(&c.Measure, in.Measure, false)
 	})
 	if taskbarOff {
 		taskbarRestore() // switched off: put back what F1 Party changed
@@ -195,5 +203,14 @@ func applySettings(in settingsIn, party *Party) {
 	}
 	if in.FitTiming != nil {
 		go fitLiveTiming(*in.FitTiming)
+	}
+	if in.Measure != nil {
+		measureSet(*in.Measure)
+	}
+	// start when you sign in: only when it changes (a Save never touches what Windows switched off)
+	if on, _ := startupState(); in.Startup != nil && *in.Startup != on && startupSupported() {
+		if err := startupSet(*in.Startup); err != nil {
+			log.Printf("start at sign-in: %v", err)
+		}
 	}
 }

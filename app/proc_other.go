@@ -3,11 +3,14 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 )
 
 func detach(cmd *exec.Cmd) {}
@@ -27,7 +30,7 @@ func runningPath(_, pattern string) string {
 			continue
 		}
 		args := strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
-		if strings.Contains(strings.Join(args, " "), "--type=") || !re.MatchString(args[0]+" ") {
+		if strings.Contains(strings.Join(args, " "), "--type=") || !re.MatchString(args[0]) {
 			continue // Electron's helper processes, or something else
 		}
 		if env, err := os.ReadFile(filepath.Join(d, "environ")); err == nil {
@@ -42,4 +45,37 @@ func runningPath(_, pattern string) string {
 		}
 	}
 	return ""
+}
+
+// argv0Matches: the program of a process (its first argument, from /proc/<pid>/cmdline) matches re. Only the
+// program counts, also when its path has spaces; a file of that name among the other arguments doesn't.
+func argv0Matches(re *regexp.Regexp, cmdline []byte) bool {
+	if len(cmdline) == 0 {
+		return false
+	}
+	argv0, _, _ := bytes.Cut(cmdline, []byte{0})
+	return re.Match(argv0)
+}
+
+// signalProgram sends sig to every process whose program matches pattern (Linux, as pkill -f did, but on the
+// program only). It says whether there was one.
+func signalProgram(pattern string, sig syscall.Signal) bool {
+	re := regexp.MustCompile(pattern)
+	dirs, _ := filepath.Glob("/proc/[0-9]*")
+	self := os.Getpid()
+	found := false
+	for _, d := range dirs {
+		pid, err := strconv.Atoi(filepath.Base(d))
+		if err != nil || pid == self {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(d, "cmdline"))
+		if err != nil || !argv0Matches(re, b) {
+			continue
+		}
+		if syscall.Kill(pid, sig) == nil {
+			found = true
+		}
+	}
+	return found
 }

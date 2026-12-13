@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
@@ -249,16 +250,21 @@ func mvQuit(force bool) {
 			cmd = exec.Command("osascript", "-e", `quit app "MultiViewer"`)
 		}
 	default:
-		sig := "-TERM"
+		sig := syscall.SIGTERM
 		if force {
-			sig = "-KILL"
+			sig = syscall.SIGKILL
 		}
 		// Only the MultiViewer program itself, not every command line that mentions the word.
-		cmd = exec.Command("pkill", sig, "-f", `(^|/)multiviewer(-for-f1)?( |$)`)
+		signalProgram(mvPattern, sig)
+		return
 	}
 	detach(cmd)
 	_ = cmd.Run()
 }
+
+// mvPattern: MultiViewer's program (a process's first argument) on Linux, under every name mvCandidates looks
+// for. Its folder may have spaces.
+const mvPattern = `(^|/)(multiviewer(-for-f1)?|f1multiviewer)$`
 
 // mvRunning: MultiViewer answers on its local API.
 func mvRunning() bool {

@@ -165,7 +165,10 @@ const startLead = 60 * time.Second
 
 // Jump moves your stream (and, as host, the whole party) to "begin", "start" (a minute before the session
 // starts, then everyone starts together) or "live". It returns at once; the jump runs in the background.
-func (p *Party) Jump(to string) error {
+func (p *Party) Jump(to string) error { return p.jumpIn(to, "") }
+
+// jumpIn: Jump in the stream of this session (contentID; "" = the main stream, whatever it shows).
+func (p *Party) jumpIn(to, contentID string) error {
 	p.mu.Lock()
 	mode, busy := p.st.Mode, p.jumping
 	p.mu.Unlock()
@@ -179,7 +182,7 @@ func (p *Party) Jump(to string) error {
 	if err != nil {
 		return err
 	}
-	feed := mainFeed(ps, "")
+	feed := mainFeed(ps, contentID)
 	if feed == nil || feed.State == nil {
 		return errors.New("open F1 Live in MultiViewer first")
 	}
@@ -216,6 +219,11 @@ func (p *Party) Jump(to string) error {
 		return errors.New("unknown jump")
 	}
 	p.mu.Lock()
+	if p.jumping != "" { // another jump got in while the players were read
+		busy := p.jumping
+		p.mu.Unlock()
+		return errors.New("still busy: " + busy)
+	}
 	p.jumping = label
 	p.mu.Unlock()
 	go func() {

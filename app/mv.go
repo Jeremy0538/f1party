@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const mvURL = "http://localhost:10101/api/graphql"
+var mvURL = "http://localhost:10101/api/graphql"
 
 var mvClient = &http.Client{Timeout: 4 * time.Second}
 
@@ -29,6 +29,9 @@ type gqlResp struct {
 func gql(query string, vars map[string]any, out any) error {
 	if strings.HasPrefix(query, "mutation") {
 		mvGen.Add(1) // a player changes: a remembered reading is out of date
+		mvWrites.Add(1)
+	} else {
+		mvReads.Add(1) // counted for measurement mode (measure.go)
 	}
 	body, _ := json.Marshal(map[string]any{"query": query, "variables": vars})
 	req, _ := http.NewRequest("POST", mvURL, bytes.NewReader(body))

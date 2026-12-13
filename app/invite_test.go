@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The Discord invite: who hosts, what is on, the code and a join link, posted as "F1 Party" without pings.
@@ -14,6 +15,16 @@ func TestSendInvite(t *testing.T) {
 	var url string
 	old := discordHTTP
 	defer func() { discordHTTP = old }()
+	// a known join page, so the test doesn't look for one on the internet
+	joinBaseCache.Lock()
+	oldBase, oldChecked := joinBaseCache.base, joinBaseCache.checked
+	joinBaseCache.base, joinBaseCache.checked = pagesJoin, time.Now()
+	joinBaseCache.Unlock()
+	defer func() {
+		joinBaseCache.Lock()
+		joinBaseCache.base, joinBaseCache.checked = oldBase, oldChecked
+		joinBaseCache.Unlock()
+	}()
 	discordHTTP = &http.Client{Transport: rt(func(r *http.Request) (*http.Response, error) {
 		url = r.URL.String()
 		b, _ := io.ReadAll(r.Body)

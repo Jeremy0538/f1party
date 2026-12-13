@@ -56,7 +56,7 @@ func followMainStream() {
 		if len(others) == 0 {
 			continue
 		}
-		if !resyncAt.IsZero() && now.After(resyncAt) {
+		if resyncDue(resyncAt, now, paused) {
 			resyncAt = time.Time{}
 			_ = playerSync(main.ID)
 			quietUntil = now.Add(followSettle)
@@ -126,4 +126,11 @@ func followers(ps []Player, main *Player) []Player {
 		out = append(out, o)
 	}
 	return out
+}
+
+// resyncDue: the delayed sync after play (or a skip) runs now. Never while the main stream is paused, because
+// MultiViewer's sync plays the others again; it waits instead of being dropped, so a pause that was seen late
+// (no streams to follow yet) or put off (the Stream Deck was busy) doesn't lose it. Play sets it anew.
+func resyncDue(resyncAt, now time.Time, paused bool) bool {
+	return !resyncAt.IsZero() && !paused && now.After(resyncAt)
 }
