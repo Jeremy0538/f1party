@@ -1023,7 +1023,7 @@ function updatesTab(group, hint) {
 	let shown = 0; // only the newest answer is shown (an older check can't undo a newer switch)
 	const latest = () => { const n = ++shown; return (r, fresh) => { if (n === shown) show(r, fresh); }; };
 	testIn.addEventListener("change", async () => {
-		testIn.disabled = true; res.textContent = "Checking…";
+		testIn.disabled = true; checkBtn.disabled = true; res.textContent = "Checking…"; // a check can't overtake the save
 		const apply = latest();
 		try {
 			const r = await fetch("/api/update/testbuilds", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ On: testIn.checked }) });
@@ -1035,7 +1035,7 @@ function updatesTab(group, hint) {
 			await fetch("/api/update/check").then((r) => r.json()).then((r) => apply(r, false)).catch(() => {});
 			res.textContent = msg;
 		}
-		testIn.disabled = false;
+		testIn.disabled = false; checkBtn.disabled = false;
 	});
 	const show = (r, fresh) => {
 		cur.textContent = (r.version || cur.textContent.replace(/ \(test build\)$/, "")) + (r.test ? " (test build)" : "");

@@ -1260,6 +1260,11 @@ func saveConfig(c config) error {
 		_ = os.Chmod(p, 0o600)
 	}
 	// the last good copy, for when the file itself gets damaged (see recoverConfig)
-	_ = os.WriteFile(p+".bak", b, 0o600)
+	// (written next to it and swapped in, so a failed write never spoils the previous copy)
+	if os.WriteFile(p+".bak.tmp", b, 0o600) == nil {
+		if os.Rename(p+".bak.tmp", p+".bak") != nil {
+			os.Remove(p + ".bak.tmp")
+		}
+	}
 	return nil
 }
