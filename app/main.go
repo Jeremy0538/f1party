@@ -869,7 +869,10 @@ func newHandler(party *Party, quit func(), openURL func(string), copyText func(s
 	mux.HandleFunc("POST /api/update/testbuilds", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ On bool }
 		json.NewDecoder(r.Body).Decode(&in)
-		updateConfig(func(c *config) { c.TestBuilds = in.On })
+		if err := updateConfig(func(c *config) { c.TestBuilds = in.On }); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		updateCheckedAt.Store(time.Now().Unix())
 		writeJSON(w, party.CheckUpdateNow())
 	})
@@ -1131,21 +1134,59 @@ func markExplicitJoin() {
 // updateConfig changes some settings and keeps the others.
 // One change at a time: several parts of the app update the settings (the party every 15 s, the calendar,
 // the window), and two at once would each write back what they read and lose the other's change.
-func updateConfig(f func(c *config)) {
+// updateConfig reads the settings, changes them and saves them. An error means nothing was saved.
+func updateConfig(f func(c *config)) error {
 	configMu.Lock()
 	defer configMu.Unlock()
 	c, err := readConfig()
-	for try := 0; err != nil && try < 5; try++ { // held open for a moment: try again
+	for try := 0; err != nil && !damagedJSON(err) && try < 5; try++ { // held open for a moment: try again
 		time.Sleep(100 * time.Millisecond)
 		c, err = readConfig()
+	}
+	if err != nil && damagedJSON(err) {
+		// A damaged file used to block every save for good (no id for the relay: "Bad request", test
+		// builds switching themselves off, a name that never stuck). It is never written over: it moves
+		// aside as config.json.damaged-<time>, and the last good copy (config.json.bak) takes its place.
+		c, err = recoverConfig(c, err)
 	}
 	if err != nil {
 		// never write over settings that couldn't be read: that would wipe the webhook, setup, plans...
 		log.Printf("settings not saved, the file can't be read: %v", err)
-		return
+		return fmt.Errorf("settings couldn't be saved: %v", err)
 	}
 	f(&c)
-	saveConfig(c)
+	return saveConfig(c)
+}
+
+// damagedJSON: the settings file was read but isn't valid settings (cut off, empty, a wrong type).
+func damagedJSON(err error) bool {
+	var syn *json.SyntaxError
+	var typ *json.UnmarshalTypeError
+	return errors.As(err, &syn) || errors.As(err, &typ) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+// recoverConfig: keep the damaged file under another name and go on with the best settings left: the
+// last good copy, else what could still be read of a file with one wrong value, else a fresh start.
+func recoverConfig(partial config, readErr error) (config, error) {
+	p, err := configPath()
+	if err != nil {
+		return config{}, err
+	}
+	aside := fmt.Sprintf("%s.damaged-%d", p, time.Now().Unix())
+	if err := os.Rename(p, aside); err != nil {
+		return config{}, fmt.Errorf("%v (and it couldn't be moved aside: %v)", readErr, err)
+	}
+	var typ *json.UnmarshalTypeError
+	c, how := config{}, "a fresh start"
+	if b, err := os.ReadFile(p + ".bak"); err == nil && json.Unmarshal(b, &c) == nil {
+		how = "the last good copy"
+	} else if c = partial; errors.As(readErr, &typ) {
+		how = "what could be read (one value was dropped)"
+	} else {
+		c = config{}
+	}
+	log.Printf("settings file was damaged (%v): kept as %s, going on with %s", readErr, filepath.Base(aside), how)
+	return c, nil
 }
 
 var configMu sync.Mutex
@@ -1159,7 +1200,15 @@ func configPath() (string, error) {
 }
 
 func loadConfig() config {
-	c, _ := readConfig()
+	c, err := readConfig()
+	if err != nil && damagedJSON(err) { // until the next save moves it aside: read the last good copy
+		if p, perr := configPath(); perr == nil {
+			var bak config
+			if b, rerr := os.ReadFile(p + ".bak"); rerr == nil && json.Unmarshal(b, &bak) == nil {
+				return bak
+			}
+		}
+	}
 	return c
 }
 
@@ -1181,25 +1230,30 @@ func readConfig() (config, error) {
 	return c, json.Unmarshal(b, &c)
 }
 
-func saveConfig(c config) {
+func saveConfig(c config) error {
 	p, err := configPath()
 	if err != nil {
-		return
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil && !errors.Is(err, os.ErrExist) {
-		return
+		return err
 	}
 	// written next to it and then swapped in, so nobody ever reads a half-written file. Only you may read it:
 	// it holds the app's secret and the Discord webhooks (#22); an older file gets that too on its next save.
 	b, _ := json.Marshal(c)
 	tmp := p + ".tmp"
 	os.Remove(tmp)
-	if os.WriteFile(tmp, b, 0o600) != nil {
-		return
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
 	}
 	if os.Rename(tmp, p) != nil { // the file held open for a moment (a virus scanner): write it in place
 		os.Remove(tmp)
-		_ = os.WriteFile(p, b, 0o600)
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			return err
+		}
 		_ = os.Chmod(p, 0o600)
 	}
+	// the last good copy, for when the file itself gets damaged (see recoverConfig)
+	_ = os.WriteFile(p+".bak", b, 0o600)
+	return nil
 }

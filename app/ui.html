@@ -1026,7 +1026,7 @@ function updatesTab(group, hint) {
 			const r = await fetch("/api/update/testbuilds", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ On: testIn.checked }) });
 			if (!r.ok) throw new Error((await r.text()).trim() || "Couldn't check");
 			show(await r.json(), true);
-		} catch (e) { res.textContent = e.message; }
+		} catch (e) { res.textContent = e.message; testIn.checked = !testIn.checked; } // not saved: show it as it is
 		testIn.disabled = false;
 	});
 	const show = (r, fresh) => {

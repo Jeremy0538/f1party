@@ -2,6 +2,8 @@ package main
 
 import (
 	"os"
+	"path/filepath"
+	"regexp"
 	"testing"
 )
 
@@ -18,19 +20,70 @@ func TestSaveConfigOverwrites(t *testing.T) {
 	}
 }
 
-// Settings that can't be read are never written over (that once wiped the webhook and setup).
-func TestDamagedConfigIsKept(t *testing.T) {
+// A damaged settings file is never written over: it is kept aside, and the last good copy takes its place,
+// so saving works again (a damaged file once blocked every save: no relay id, "Bad request").
+func TestDamagedConfigIsKeptAndRecovered(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
-	updateConfig(func(c *config) { c.Name = "kept" })
+	updateConfig(func(c *config) { c.Name = "kept"; c.Webhook = "x" })
+	id := persistentID()
 	p, _ := configPath()
 	damaged := []byte(`{"name":"kept","webhook":"x"`) // cut off
 	if err := os.WriteFile(p, damaged, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	updateConfig(func(c *config) { c.Name = "other" })
-	if b, _ := os.ReadFile(p); string(b) != string(damaged) {
-		t.Fatalf("damaged settings were written over: %s", b)
+	if got := loadConfig(); got.Name != "kept" || got.MemberID != id {
+		t.Fatalf("reading a damaged file should give the last good copy, got %+v", got)
+	}
+	if err := updateConfig(func(c *config) { c.TestBuilds = true }); err != nil {
+		t.Fatal(err)
+	}
+	c := loadConfig()
+	if !c.TestBuilds || c.Name != "kept" || c.Webhook != "x" || persistentID() != id {
+		t.Fatalf("not recovered from the last good copy: %+v", c)
+	}
+	aside, _ := filepath.Glob(p + ".damaged-*")
+	if len(aside) != 1 {
+		t.Fatalf("damaged file not kept aside: %v", aside)
+	}
+	if b, _ := os.ReadFile(aside[0]); string(b) != string(damaged) {
+		t.Fatalf("damaged file changed: %s", b)
+	}
+}
+
+// No last good copy (a file from before backups): start fresh, with a working id, instead of getting stuck.
+func TestDamagedConfigWithoutBackupStartsFresh(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	p, _ := configPath()
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	if err := os.WriteFile(p, []byte(`{"name":`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if id := persistentID(); !regexp.MustCompile(`^[0-9a-f]{12}$`).MatchString(id) {
+		t.Fatalf("no usable id after a damaged file: %q", id)
+	}
+	if err := updateConfig(func(c *config) { c.Name = "new" }); err != nil || loadConfig().Name != "new" {
+		t.Fatalf("saving still blocked: %v", err)
+	}
+}
+
+// One value of the wrong type (written by another version): keep the rest instead of starting over.
+func TestConfigWithWrongTypeKeepsTheRest(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	p, _ := configPath()
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	if err := os.WriteFile(p, []byte(`{"name":"Stan","memberId":"0123456789ab","testBuilds":"yes"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateConfig(func(c *config) { c.TestBuilds = true }); err != nil {
+		t.Fatal(err)
+	}
+	if c := loadConfig(); c.Name != "Stan" || c.MemberID != "0123456789ab" || !c.TestBuilds {
+		t.Fatalf("lost settings: %+v", c)
 	}
 }
