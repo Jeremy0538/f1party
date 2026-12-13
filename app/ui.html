@@ -1020,13 +1020,21 @@ function updatesTab(group, hint) {
 		try { await post("/api/update/testbuild"); res.textContent = "Downloading the test build: F1 Party restarts by itself (you stay in your party)."; }
 		catch (e) { res.textContent = e.message; testBtn.disabled = false; testBtn.textContent = "Install the newest test build"; }
 	}, "hidden");
+	let shown = 0; // only the newest answer is shown (an older check can't undo a newer switch)
+	const latest = () => { const n = ++shown; return (r, fresh) => { if (n === shown) show(r, fresh); }; };
 	testIn.addEventListener("change", async () => {
 		testIn.disabled = true; res.textContent = "Checking…";
+		const apply = latest();
 		try {
 			const r = await fetch("/api/update/testbuilds", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ On: testIn.checked }) });
 			if (!r.ok) throw new Error((await r.text()).trim() || "Couldn't check");
-			show(await r.json(), true);
-		} catch (e) { res.textContent = e.message; testIn.checked = !testIn.checked; } // not saved: show it as it is
+			apply(await r.json(), true);
+		} catch (e) {
+			// not saved: show the switch as it is saved, then the reason
+			const msg = e.message;
+			await fetch("/api/update/check").then((r) => r.json()).then((r) => apply(r, false)).catch(() => {});
+			res.textContent = msg;
+		}
 		testIn.disabled = false;
 	});
 	const show = (r, fresh) => {
@@ -1047,13 +1055,15 @@ function updatesTab(group, hint) {
 	const checkBtn = btn("Check for updates", "Looks on GitHub for a newer version now", async () => {
 		checkBtn.disabled = true; checkBtn.textContent = "Checking…"; res.textContent = "";
 		try {
+			const apply = latest();
 			const r = await fetch("/api/update/check?now=1", { method: "POST" });
 			if (!r.ok) throw new Error((await r.text()).trim() || "Couldn't check");
-			show(await r.json(), true);
+			apply(await r.json(), true);
 		} catch (e) { res.textContent = e.message; }
 		checkBtn.disabled = false; checkBtn.textContent = "Check for updates";
 	});
-	fetch("/api/update/check").then((r) => r.json()).then((r) => show(r, false)).catch(() => {});
+	const first = latest();
+	fetch("/api/update/check").then((r) => r.json()).then((r) => first(r, false)).catch(() => {});
 	return el("div", {},
 		group("F1 Party",
 			el("div", { className: "setrow" }, el("span", { className: "setlbl", textContent: "Your version" }), cur),

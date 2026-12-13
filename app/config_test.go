@@ -52,6 +52,31 @@ func TestDamagedConfigIsKeptAndRecovered(t *testing.T) {
 	}
 }
 
+// A save that fails after the damage was found leaves the file and its backup, so the next save recovers.
+func TestFailedRecoverySaveStaysRetryable(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	updateConfig(func(c *config) { c.Name = "kept" })
+	p, _ := configPath()
+	os.WriteFile(p, []byte(`{"name":`), 0o644)
+	os.Mkdir(p+".tmp", 0o755) // the temporary file can't be written: the save fails
+	os.WriteFile(filepath.Join(p+".tmp", "x"), nil, 0o644)
+	if err := updateConfig(func(c *config) { c.TestBuilds = true }); err == nil {
+		t.Skip("this system wrote the file anyway")
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("the settings file is gone after a failed save: %v", err)
+	}
+	os.RemoveAll(p + ".tmp")
+	if err := updateConfig(func(c *config) { c.TestBuilds = true }); err != nil {
+		t.Fatal(err)
+	}
+	if c := loadConfig(); c.Name != "kept" || !c.TestBuilds {
+		t.Fatalf("recovered settings lost: %+v", c)
+	}
+}
+
 // No last good copy (a file from before backups): start fresh, with a working id, instead of getting stuck.
 func TestDamagedConfigWithoutBackupStartsFresh(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())

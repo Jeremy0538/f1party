@@ -1146,7 +1146,7 @@ func updateConfig(f func(c *config)) error {
 	if err != nil && damagedJSON(err) {
 		// A damaged file used to block every save for good (no id for the relay: "Bad request", test
 		// builds switching themselves off, a name that never stuck). It is never written over: it moves
-		// aside as config.json.damaged-<time>, and the last good copy (config.json.bak) takes its place.
+		// aside as a copy, config.json.damaged-<time>, and the last good copy (config.json.bak) takes its place.
 		c, err = recoverConfig(c, err)
 	}
 	if err != nil {
@@ -1172,9 +1172,15 @@ func recoverConfig(partial config, readErr error) (config, error) {
 	if err != nil {
 		return config{}, err
 	}
+	// copied, not moved: the file stays in place until the save after this replaces it in one step, so a
+	// save that fails (a full disk) leaves the damaged file and its backup for the next try
 	aside := fmt.Sprintf("%s.damaged-%d", p, time.Now().Unix())
-	if err := os.Rename(p, aside); err != nil {
-		return config{}, fmt.Errorf("%v (and it couldn't be moved aside: %v)", readErr, err)
+	b, err := os.ReadFile(p)
+	if err == nil {
+		err = os.WriteFile(aside, b, 0o600)
+	}
+	if err != nil {
+		return config{}, fmt.Errorf("%v (and it couldn't be kept aside: %v)", readErr, err)
 	}
 	var typ *json.UnmarshalTypeError
 	c, how := config{}, "a fresh start"
