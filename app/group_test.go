@@ -26,10 +26,10 @@ func TestGroupToken(t *testing.T) {
 
 func TestTeamLinkToken(t *testing.T) {
 	for in, want := range map[string]string{
-		"https://jeremyklootwijk.nl/f1party/group/CZTcMWqVatN5uw6f": "CZTcMWqVatN5uw6f",
 		"f1party://group/CZTcMWqVatN5uw6f":                          "CZTcMWqVatN5uw6f",
-		"http://localhost:8787/f1party/group/CZTcMWqVatN5uw6f":      "CZTcMWqVatN5uw6f",
-		"https://jeremyklootwijk.nl/f1party/join/ABCDE":             "",
+		"https://f1party.jeremyklootwijk.nl/group/CZTcMWqVatN5uw6f": "CZTcMWqVatN5uw6f",
+		"https://f1party.jeremyklootwijk.nl/join/ABCDE":             "",
+		"https://evil.example/group/CZTcMWqVatN5uw6f":               "",
 		"f1p_ExampleExampleExample1":                                "",
 	} {
 		if got := teamLinkToken(in); got != want {
@@ -40,10 +40,10 @@ func TestTeamLinkToken(t *testing.T) {
 
 func TestFriendLinkToken(t *testing.T) {
 	for in, want := range map[string]string{
-		"https://jeremyklootwijk.nl/f1party/friend/CZTcMWqVatN5uw6f": "CZTcMWqVatN5uw6f",
-		"f1party://friend/CZTcMWqVatN5uw6f":                          "CZTcMWqVatN5uw6f",
-		"https://jeremyklootwijk.nl/f1party/group/CZTcMWqVatN5uw6f":  "",
-		"https://evil.example/x?/f1party/friend/CZTcMWqVatN5uw6f":    "",
+		"https://f1party.jeremyklootwijk.nl/friend/CZTcMWqVatN5uw6f":      "CZTcMWqVatN5uw6f",
+		"f1party://friend/CZTcMWqVatN5uw6f":                               "CZTcMWqVatN5uw6f",
+		"https://f1party-test.jeremyklootwijk.nl/friend/CZTcMWqVatN5uw6f": "CZTcMWqVatN5uw6f",
+		"https://evil.example/x?/f1party/friend/CZTcMWqVatN5uw6f":         "",
 	} {
 		if got := friendLinkToken(in); got != want {
 			t.Errorf("friendLinkToken(%q) = %q, want %q", in, got, want)

@@ -13,6 +13,8 @@ type newsItem struct {
 }
 
 var whatsNew = []newsItem{
+	{"1.23.0", "Live sessions: F1 Party now compares the picture itself instead of MultiViewer's timing clock, so a guest lines up with the host once and stays there, without speeding up and slowing down all the time.", "sync"},
+	{"1.23.0", "F1 Party has its own address: f1party.jeremyklootwijk.nl. Versions before 1.23 can no longer reach the party server, so everyone needs this update.", ""},
 	{"1.21.0", "A planned party no longer opens everything by itself: at its time you get a notification, and F1 Party asks whether to open it now (Open or Not now).", ""},
 	{"1.21.0", "Live sessions: a guest ahead of or behind the host now really gets in sync. F1 Party moves MultiViewer's target latency to match the host (MultiViewer undid a jump), and puts it back when you leave the party.", ""},
 	{"1.19.0", "Planned parties show up in your friends' and teammates' calendar: they answer Going, Maybe or Not going, and everyone invited sees who comes. Answering never stops anyone from joining.", ""},
@@ -67,10 +69,15 @@ func welcomeFor(c config) *Welcome {
 	if compareVersions(version, c.SeenVersion) <= 0 {
 		return nil
 	}
+	// a test build shows the news of the version it leads up to, once (not again with every -test.N)
+	now, seen := baseVersion(version), c.SeenVersion
+	if version != now {
+		seen = baseVersion(seen)
+	}
 	var news []newsItem
 	for _, n := range whatsNew {
 		// never seen a version (updated from before this existed): only this version's news
-		if compareVersions(n.Version, version) <= 0 && (c.SeenVersion == "" && n.Version == version || c.SeenVersion != "" && compareVersions(n.Version, c.SeenVersion) > 0) {
+		if compareVersions(n.Version, now) <= 0 && (seen == "" && n.Version == now || seen != "" && compareVersions(n.Version, seen) > 0) {
 			news = append(news, n)
 		}
 	}

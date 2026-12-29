@@ -2,28 +2,39 @@
 // position; the relay timestamps it and fans it out to the guests. It also answers clock pings, so every
 // app can translate relay timestamps into its own clock, and keeps the member list for the UIs.
 //
-//   GET /f1party/ws?room=CODE&role=host|guest&name=NAME#ID   (WebSocket; headers X-F1P-Id and X-F1P-Secret make
+// Addresses: https://f1party.jeremyklootwijk.nl/… (live) and https://f1party-test.jeremyklootwijk.nl/… (test). The
+// old address on jeremyklootwijk.nl itself, which apps up to 1.22 use, is gone (December 2026).
+//
+// Pass-through: this relay should almost never need a change. New party features go in the app, over fields the
+// relay forwards without looking at them: anything in "state" (host to guests), "x" in "report" (a guest to
+// everyone, kept while connected) and "msg" (anyone to anyone, not kept). Only what must be checked or kept secret
+// belongs here: who someone is, who hosts, team ownership, webhooks and limits.
+//
+//   GET /ws?room=CODE&role=host|guest&name=NAME#ID   (WebSocket; headers X-F1P-Id and X-F1P-Secret make
 //        the member id checked: the relay then sets it itself and marks the member v:true)
 //   Who may host: the first host of a party, that same app again (its checked id), the member the host hands the
 //   party to (state.newHost), or anyone once the host has been gone for 15 s. Others get {t:"error"} and close
 //   4003. Joins that find no party are counted per IP (wrong codes); too many and the IP waits a few minutes.
-//   GET /f1party/health
-//   GET /f1party/join/CODE   (a page that opens f1party://join/CODE: the clickable link in Discord invites)
-//   POST /f1party/post       (group Discord invites: {key, kind, ...}; see postToDiscord)
-//   POST /f1party/plan/rsvp {id, secret, owner, plan, answer} -> {ok}   (plans ride on /people: plans in, plans out)
-//   POST /f1party/team/create {name, webhook} -> {key, name}   POST /f1party/team/info {key} -> {name}
-//   POST /f1party/group/invite {key} -> {url}   GET /f1party/group/TOKEN (page)   POST /f1party/group/redeem {token, id} -> {key}
-//   POST /f1party/team/rename|leave|invitefriend|kick {id, secret, key, ...}  (kick: the owner removes {member})
-//   POST /f1party/friend/ask|accept|decline {id, secret, name, to}   friend requests between teammates
-//   POST /f1party/friend/remove {id, secret, name, to}   unfriend: gone on both sides
-//   GET  /f1party/people/ws (WebSocket, headers X-F1P-Id and X-F1P-Secret)   push line: {"t":"poke"} = check in now
-//   POST /f1party/me/pic {id, secret, pic}   POST /f1party/team/logo {id, secret, key, logo}   (a small image as a
-//        data URL, "" removes it)   GET /f1party/pic/u/UID  GET /f1party/pic/t/TEAMID   (the image; ?v= for caching)
+//   GET /health
+//   GET /join/CODE   (a page that opens f1party://join/CODE: the clickable link in Discord invites)
+//   POST /post       (group Discord invites: {key, kind, ...}; see postToDiscord)
+//   POST /plan/rsvp {id, secret, owner, plan, answer} -> {ok}   (plans ride on /people: plans in, plans out)
+//   POST /team/create {name, webhook} -> {key, name}   POST /team/info {key} -> {name}
+//   POST /group/invite {key} -> {url}   GET /group/TOKEN (page)   POST /group/redeem {token, id} -> {key}
+//   POST /team/rename|leave|invitefriend|kick {id, secret, key, ...}  (kick: the owner removes {member})
+//   POST /friend/ask|accept|decline {id, secret, name, to}   friend requests between teammates
+//   POST /friend/remove {id, secret, name, to}   unfriend: gone on both sides
+//   GET  /people/ws (WebSocket, headers X-F1P-Id and X-F1P-Secret)   push line: {"t":"poke"} = check in now
+//   POST /me/pic {id, secret, pic}   POST /team/logo {id, secret, key, logo}   (a small image as a
+//        data URL, "" removes it)   GET /pic/u/UID  GET /pic/t/TEAMID   (the image; ?v= for caching)
 //
 // Messages (JSON):
 //   any   -> relay  {t:"ping", c}                        relay -> same  {t:"pong", c, s}
 //   host  -> relay  {t:"state", ...feed state}          relay -> guests {t:"state", ..., s}  (s = relay ms)
 //   guest -> relay  {t:"report", drift, status}         relay -> all    {t:"members", members:[...]} (at = report time)
+//                   (report may carry x: any JSON up to 1024 characters; it comes back as x in members)
+//   any   -> relay  {t:"msg", k, d, to?}   relay -> those members {t:"msg", k, d, from, v, role}   (k: kind; d: any
+//                   JSON; to: "host", "guests" or a member id, else everyone but the sender)
 //   relay -> all    {t:"host", online}                   relay -> socket {t:"error", message} then close
 
 import { DurableObject } from "cloudflare:workers";
@@ -32,7 +43,6 @@ export interface Env {
 	ROOMS: DurableObjectNamespace<Room>;
 	SKIP_WEBHOOK_CHECK?: string; // local tests only (wrangler dev --var SKIP_WEBHOOK_CHECK:1), never set live
 	SKIP_LIMITS?: string; // local tests only (--var SKIP_LIMITS:1): no cap on new teams per day; never set live
-	PREFIX?: string; // the path this relay answers on: "/f1party" (live, the default) or "/f1party-test" (test relay)
 }
 
 const CODE_RE = /^[A-Z0-9]{4,8}$/;
@@ -40,9 +50,9 @@ const CODE_RE = /^[A-Z0-9]{4,8}$/;
 export default {
 	async fetch(req: Request, env: Env): Promise<Response> {
 		const url = new URL(req.url);
-		const prefix = env.PREFIX || "/f1party";
-		const path = (url.pathname.startsWith(prefix + "/") ? url.pathname.slice(prefix.length) : url.pathname) || "/";
-		const base = url.origin + prefix; // links this relay hands out point back to itself
+		const path = url.pathname;
+		const base = url.origin; // links this relay hands out point back to itself
+		if (path === "/" && req.method === "GET") return Response.redirect("https://github.com/Jeremy0538/f1party", 302);
 		if (path === "/health") return new Response("ok");
 		const join = path.match(/^\/join\/([A-Za-z0-9]{4,8})$/);
 		if (join) return joinPage(join[1].toUpperCase());
@@ -94,7 +104,7 @@ export default {
 	},
 };
 
-type Attachment = { role: "host" | "guest"; name: string; drift?: number; at?: number; status?: string; people?: string; id?: string; v?: boolean };
+type Attachment = { role: "host" | "guest"; name: string; drift?: number; at?: number; status?: string; people?: string; id?: string; v?: boolean; x?: unknown };
 // who hosts this party: the host's member id, whether it was checked, when the host went away, and the member
 // the host is handing the party to
 type HostRec = { id: string; v: boolean; offAt?: number; handover?: string; handoverV?: boolean };
@@ -230,9 +240,22 @@ export class Room extends DurableObject<Env> {
 				me.drift = typeof msg.drift === "number" && Number.isFinite(msg.drift) && Math.abs(msg.drift) < 86400 ? msg.drift : undefined;
 				me.at = Date.now();
 				me.status = typeof msg.status === "string" ? noCtl(msg.status).slice(0, 64) : undefined;
+				// the app's own business (see Pass-through); serializeAttachment holds 2 KB at most
+				me.x = msg.x !== undefined && new TextEncoder().encode(JSON.stringify(msg.x)).length <= 1024 ? msg.x : undefined;
 				ws.serializeAttachment(me);
 				this.sendMembers();
 				break;
+			case "msg": {
+				if (typeof msg.k !== "string" || !/^[a-z0-9.-]{1,32}$/.test(msg.k)) return;
+				const out = JSON.stringify({ t: "msg", k: msg.k, d: msg.d, from: me.id || undefined, v: me.v || undefined, role: me.role });
+				for (const other of this.ctx.getWebSockets()) {
+					const a = other.deserializeAttachment() as Attachment;
+					if (other === ws || !a || a.people) continue;
+					if (msg.to === "host" ? a.role !== "host" : msg.to === "guests" ? a.role !== "guest" : msg.to !== undefined && a.id !== msg.to) continue;
+					try { other.send(out); } catch {}
+				}
+				break;
+			}
 		}
 	}
 
@@ -699,7 +722,7 @@ export class Room extends DurableObject<Env> {
 			.filter((ws) => ws !== closing)
 			.map((ws) => ws.deserializeAttachment() as Attachment)
 			.filter((a) => !a.people)
-			.map(({ role, name, id, v, drift, at, status }) => ({ role, name: id ? `${name}#${id}` : name, v: v || undefined, drift, at, status }));
+			.map(({ role, name, id, v, drift, at, status, x }) => ({ role, name: id ? `${name}#${id}` : name, v: v || undefined, drift, at, status, x }));
 		this.broadcast({ t: "members", members }, undefined, closing);
 	}
 }

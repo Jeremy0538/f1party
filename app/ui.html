@@ -1012,7 +1012,7 @@ function updatesTab(group, hint) {
 		catch (e) { res.textContent = e.message; install.disabled = false; }
 	}, "primary hidden");
 	const ago = (t) => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 1 ? "just now" : m === 1 ? "a minute ago" : m < 60 ? m + " minutes ago" : "over an hour ago"; };
-	// Get test builds: the newest build from dev (X.Y.1, X.Y.2…), to try a change before it's released
+	// Get test builds: the newest build from dev (X.Y.Z-test.1, -test.2…), to try a change before it's released
 	const testIn = el("input", { type: "checkbox" });
 	const testRow = el("div", { className: "setrow" }, el("label", { title: "Off: back to the newest normal release" }, testIn, el("span", { textContent: "Get test builds" })));
 	const testBtn = btn("Install the newest test build", "Installs the newest test build, also when you already have it", async () => {

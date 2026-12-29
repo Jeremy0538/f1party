@@ -57,16 +57,16 @@ func TestTestRelayOwnSecretAndTeams(t *testing.T) {
 	old := relayURL
 	defer func() { relayURL = old }()
 	updateConfig(func(c *config) { c.Teams = []TeamRef{{Key: "f1p_AAAAAAAAbbbbbbbbbbbbbbbbbbbbbbbb", Name: "Live"}} })
-	relayURL = "wss://jeremyklootwijk.nl/f1party/ws"
+	relayURL = "wss://f1party.jeremyklootwijk.nl/ws"
 	live := presenceSecret()
-	relayURL = "wss://jeremyklootwijk.nl/f1party-test/ws"
+	relayURL = "wss://f1party-test.jeremyklootwijk.nl/ws"
 	if s := presenceSecret(); s == live || len(s) < 20 {
 		t.Fatalf("test relay secret %q, live %q", s, live)
 	}
 	if ts := *cfgTeams(); len(ts) != 0 {
 		t.Fatalf("live teams on the test relay: %+v", ts)
 	}
-	relayURL = "wss://jeremyklootwijk.nl/f1party/ws"
+	relayURL = "wss://f1party.jeremyklootwijk.nl/ws"
 	if s := presenceSecret(); s != live {
 		t.Fatal("the live secret changed")
 	}

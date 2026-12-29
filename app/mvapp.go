@@ -130,8 +130,29 @@ func mvNotFound() error {
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
-// compareVersions compares "2.17.2"-style versions numerically.
+// compareVersions compares "2.17.2"-style versions numerically. A suffix comes before the plain version
+// (1.23.0-test.2 < 1.23.0-test.10 < 1.23.0), so test builds move on to the release by themselves.
 func compareVersions(a, b string) int {
+	a, asuf, _ := strings.Cut(a, "-")
+	b, bsuf, _ := strings.Cut(b, "-")
+	if c := compareNumbers(a, b); c != 0 || asuf == bsuf {
+		return c
+	}
+	switch {
+	case asuf == "":
+		return 1
+	case bsuf == "":
+		return -1
+	}
+	an, at := strings.CutPrefix(asuf, "test.")
+	bn, bt := strings.CutPrefix(bsuf, "test.")
+	if at && bt {
+		return compareNumbers(an, bn)
+	}
+	return strings.Compare(asuf, bsuf)
+}
+
+func compareNumbers(a, b string) int {
 	as, bs := strings.Split(a, "."), strings.Split(b, ".")
 	for i := 0; i < max(len(as), len(bs)); i++ {
 		var x, y int

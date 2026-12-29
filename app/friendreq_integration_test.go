@@ -7,7 +7,7 @@ import (
 
 // Friend requests between teammates, against a local relay (see TestPeopleFlow):
 //
-//	F1PARTY_TEST_RELAY=ws://localhost:8787/f1party/ws go test -run TestTeammateFriendRequests
+//	F1PARTY_TEST_RELAY=ws://localhost:8787/ws go test -run TestTeammateFriendRequests
 func TestTeammateFriendRequests(t *testing.T) {
 	relay := os.Getenv("F1PARTY_TEST_RELAY")
 	if relay == "" {

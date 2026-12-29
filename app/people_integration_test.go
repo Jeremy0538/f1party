@@ -7,7 +7,7 @@ import (
 
 // Two users against a local relay (cd relay && npx wrangler dev --port 8787 --local --var SKIP_WEBHOOK_CHECK:1):
 //
-//	F1PARTY_TEST_RELAY=ws://localhost:8787/f1party/ws go test -run TestPeopleFlow
+//	F1PARTY_TEST_RELAY=ws://localhost:8787/ws go test -run TestPeopleFlow
 //
 // Each user is its own settings folder; switching XDG_CONFIG_HOME switches who "this app" is.
 func TestPeopleFlow(t *testing.T) {
@@ -41,7 +41,7 @@ func TestPeopleFlow(t *testing.T) {
 		t.Fatalf("team not saved: %+v", *c.teams())
 	}
 	link, err := newFriendLink()
-	if err != nil || friendLinkToken(link) == "" { // /f1party/friend/… (live) or /f1party-test/friend/… (test relay)
+	if err != nil || friendLinkToken(link) == "" { // …/friend/TOKEN
 		t.Fatal("friend link:", link, err)
 	}
 

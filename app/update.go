@@ -43,7 +43,7 @@ type Update struct {
 	exe     string // download URL of the new exe
 	sums    string // download URL of checksums.txt
 	setup   string // download URL of the Windows installer (for an install the app can't write to itself)
-	Test    bool   `json:"test,omitempty"` // a test build (X.Y.N from dev)
+	Test    bool   `json:"test,omitempty"` // a test build (X.Y.Z-test.N from dev)
 	forced  bool   // Install the newest test build: also when it's the running version
 }
 
@@ -119,11 +119,12 @@ func (p *Party) LastUpdateCheck() UpdateCheck {
 // releasesList: every release, test builds (pre-releases) included, newest first.
 const releasesList = "https://api.github.com/repos/Jeremy0538/f1party/releases?per_page=30"
 
-// isTestBuild: X.Y.N with N > 0 is a test build made from dev; X.Y.0 is a stable release.
-func isTestBuild(v string) bool {
-	parts := strings.Split(v, ".")
-	return len(parts) == 3 && parts[2] != "0" && parts[2] != ""
-}
+// isTestBuild: X.Y.Z-test.N is a test build made from dev; every X.Y.Z is a release for everyone (the same
+// rule as Clipper). Up to 1.22 test builds were X.Y.N; GitHub's pre-release mark tells those apart.
+func isTestBuild(v string) bool { return strings.Contains(v, "-test.") }
+
+// baseVersion: the X.Y.Z a build belongs to ("1.23.0-test.4" -> "1.23.0").
+func baseVersion(v string) string { b, _, _ := strings.Cut(v, "-"); return b }
 
 // testBuildsOn: Settings → Updates → Get test builds.
 func testBuildsOn() bool { return loadConfig().TestBuilds }

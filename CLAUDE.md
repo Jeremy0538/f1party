@@ -42,15 +42,22 @@ Notes for anyone (human or AI agent) working on this repo. Read README.md first 
 Two parts:
 
 - app/: one Go program (module f1party, Go 1.27, only dependency github.com/coder/websocket). It serves a local page at http://127.0.0.1:47821 (ui.html, embedded with go:embed) and talks to the MultiViewer running on the same computer through its GraphQL API at http://localhost:10101/api/graphql.
-- relay/: Cloudflare Worker plus one Durable Object (class Room) per party code. TypeScript, deployed with wrangler to the route jeremyklootwijk.nl/f1party/*. Live endpoint: wss://jeremyklootwijk.nl/f1party/ws.
+- relay/: Cloudflare Worker plus one Durable Object (class Room) per party code. TypeScript, deployed with wrangler to its own subdomain. Live endpoint: wss://f1party.jeremyklootwijk.nl/ws.
 
 ### Files
 
 - app/main.go: HTTP server for the local page, /api endpoints (including /api/quit), party code generator, opens the browser, config in the user config dir (f1party/config.json).
 - app/mv.go: MultiViewer GraphQL calls (players, playerCreate, playerSeek, playerPause, playerSync) and picking the world feed (INTERNATIONAL, else F1 LIVE).
 - app/party.go: websocket connection with backoff, clock sync (ping/pong, lowest round trip of the last 12 samples), hostLoop (reads and broadcasts the feed state) and guestLoop (follows the host). The tuning constants (tolerance, liveAhead, seekSettle, lead) are at the top of guestLoop.
+- app/frame.go: live sync. Reads the real-world time of the frame on screen from MultiViewer's player window (debug
+  port) and works out the target latency from where the picture is now, never from the previous target (that ran away
+  in the race of 2026-12-06). MultiViewer's timing clock (`track`) is only the fallback.
 - app/ui.html: the whole UI, plain HTML and JS, no build step.
-- relay/src/index.ts: message types ping, state, report. Messages over 4096 bytes are dropped.
+- relay/src/index.ts: message types ping, state, report, msg. Messages over 4096 bytes are dropped.
+- **New party features don't change the relay.** It forwards every field in `state`, `x` in `report` and any `msg`
+  without looking at them, so put new things in those. Only what must be checked or kept secret belongs in the relay
+  (who someone is, who hosts, team ownership, webhooks, limits). A deploy breaks every open connection for a moment:
+  don't merge a relay change during a session.
 
 ### Rules
 
@@ -69,20 +76,38 @@ Two parts:
 Local test without touching the live relay:
 
     cd relay && npx wrangler dev --port 8787 --local
-    F1PARTY_RELAY=ws://localhost:8787/f1party/ws F1PARTY_NOBROWSER=1 F1PARTY_PORT=47821 ./dist/F1Party-linux
+    F1PARTY_RELAY=ws://localhost:8787/ws F1PARTY_NOBROWSER=1 F1PARTY_PORT=47821 ./dist/F1Party-linux
 
 Use a second F1PARTY_PORT (for example 47822) to run a host and a guest on one machine. Real sync testing needs MultiViewer open and signed in with F1 TV.
 
-Known gap: sync during a real live session has not been tested yet (only replays). Be careful with changes to the live branch of guestLoop and say so if you can't test them.
+Live sync is tested without F1 TV: `go test -run TestLiveGuestFollowsPicture` runs a whole live party (about a
+minute) against a fake MultiViewer whose timing clock is as unreliable as the real one. Known gap: the new live sync has
+not been tried in a real live session yet. For that, switch on Settings > System check > Record measurements on both
+computers; `"frame":true` in a gap line means it was measured on the picture.
+
+Windows: agents on Prism use Clipper's Windows VM (`~/Projects/clipper/scripts/vm/vm.sh`, see its README). Cross-compile
+the tests (`GOOS=windows go test -c`) and run them there; the VM reaches this computer's `wrangler dev` on its gateway
+address. Remove F1 Party from the VM and shut it down afterwards.
 
 ### Releases and deploy
 
-- Releases are automatic: every push to master (except pushes that only touch docs/, relay/ or Markdown) runs .github/workflows/build.yml, which takes the newest vX.Y.Z tag plus one minor (1.5.0 -> 1.6.0), builds Windows and Linux with that version baked in, and publishes the GitHub release. Do not create releases by hand. For a specific version (a major bump), push a tag like v2.0.0 instead. var version in app/main.go is only the fallback for local builds. The README download links point to releases/latest, so the file names must stay the same.
+- **Versions work like Clipper's.** Every `X.Y.Z` is a release for everyone, also a patch with small fixes. Test builds
+  are `X.Y.Z-test.N` (a pre-release) and come before `X.Y.Z`, so testers move on to the release by themselves. (Up to
+  1.22 test builds were X.Y.N; that is over.)
+- The file `VERSION` holds the version being worked on. A push to dev publishes `VERSION-test.N` (N counts up by
+  itself), a push to master publishes `VERSION` as the release (.github/workflows/build.yml, scripts/version.sh; pushes
+  that only touch docs/, relay/ or Markdown publish nothing). Do not create releases or tags by hand.
+- After a release, raise `VERSION` in the next change (small fixes: the last number; new features: the middle one) and
+  give it its lines in app/whatsnew.go: they are the What's new window and the release notes, and a test fails
+  without them. A version that is out already is refused.
+- var version in app/main.go is only the fallback; build.sh makes `VERSION-dev`. The README download links point to
+  releases/latest, so the file names must stay the same.
 - Two relays, each its own Worker with its own data (people, teams, parties):
-  - live: `f1party-relay` at wss://jeremyklootwijk.nl/f1party/ws, used by releases (from master);
-  - test: `f1party-relay-test` at wss://jeremyklootwijk.nl/f1party-test/ws, used by test builds (from dev; build.yml
+  - live: `f1party-relay` at wss://f1party.jeremyklootwijk.nl/ws, used by releases (from master);
+  - test: `f1party-relay-test` at wss://f1party-test.jeremyklootwijk.nl/ws, used by test builds (from dev; build.yml
     sets `main.relayDefault`). A test build only meets other test builds: parties, friends' status and teams
     are separate. The app keeps the live relay's teams while it is on the test relay.
+  Keep the Worker names: the data belongs to them. The old address jeremyklootwijk.nl/f1party (apps up to 1.22) is gone.
 - Relay deploys are automatic (.github/workflows/relay.yml), nobody deploys by hand: a push to dev that changes
   relay/ runs the type check and the integration tests against `wrangler dev`, then deploys the test relay; a
   push to master does the same for the live relay. A failing test deploys nothing. Roll back: Actions -> Relay

@@ -15,7 +15,7 @@ import (
 
 // Who may host and who is who in a party (issue #22), against a local relay:
 //
-//	F1PARTY_TEST_RELAY=ws://localhost:8787/f1party/ws go test -run TestPartyRules
+//	F1PARTY_TEST_RELAY=ws://localhost:8787/ws go test -run TestPartyRules
 func TestPartyRules(t *testing.T) {
 	relay := os.Getenv("F1PARTY_TEST_RELAY")
 	if relay == "" {
