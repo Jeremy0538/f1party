@@ -70,6 +70,10 @@ jobs:
       - name: Linux libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+      - name: Tests (nothing is released when they fail)
+        run: |
+          go vet ${{ matrix.tags && format('-tags {0}', matrix.tags) || '' }} ./...
+          go test ${{ matrix.tags && format('-tags {0}', matrix.tags) || '' }} ./...
       - name: NSIS (Windows installer)
         if: runner.os == 'Windows'
         run: |

@@ -415,6 +415,13 @@ func (p *Party) Quit() {
 
 func (p *Party) connLoop(ctx context.Context, mode, code, name string) {
 	backoff := time.Second
+	pause := func() { // before connecting again: longer each time
+		select {
+		case <-ctx.Done():
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, 15*time.Second)
+	}
 	for ctx.Err() == nil {
 		u := relayURL + "?" + url.Values{"room": {code}, "role": {mode}, "name": {name + "#" + p.id}}.Encode()
 		// id + secret: the relay checks who we are (no one else can show up as us or take over our party)
@@ -427,15 +434,10 @@ func (p *Party) connLoop(ctx context.Context, mode, code, name string) {
 		if err != nil {
 			p.set(func(s *Status) { s.Connected = false; s.Status = "Can't reach the party server, retrying…" })
 			log.Printf("relay dial: %v", err)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			backoff = min(backoff*2, 15*time.Second)
+			pause()
 			continue
 		}
-		backoff = time.Second
+		upSince := time.Now()
 		c.SetReadLimit(1 << 16)
 		p.mu.Lock()
 		if ctx.Err() != nil { // this party was left meanwhile
@@ -482,6 +484,11 @@ func (p *Party) connLoop(ctx context.Context, mode, code, name string) {
 			}()
 			return
 		}
+		// a relay that hangs up at once (a full party) isn't asked again without a pause
+		if time.Since(upSince) > 30*time.Second {
+			backoff = time.Second
+		}
+		pause()
 	}
 }
 
@@ -496,6 +503,10 @@ func (p *Party) send(v any) {
 	defer cancel()
 	_ = wsjson.Write(ctx, c, v)
 }
+
+// relayQuiet: the relay answers a ping every 5 s; nothing at all for this long means the line is dead (sleep,
+// another network), which the system itself may only notice after minutes. A variable for the tests.
+var relayQuiet = 15 * time.Second
 
 // readLoop handles relay messages until the connection ends. It returns the relay's close code: 4001 this host
 // connection was replaced by another host, 4003 someone else hosts the party, 4004 too many wrong codes.
@@ -531,7 +542,9 @@ func (p *Party) readLoop(ctx context.Context, c *websocket.Conn) int {
 		}
 	}()
 	for {
-		_, data, err := c.Read(ctx)
+		rctx, rcancel := context.WithTimeout(ctx, relayQuiet)
+		_, data, err := c.Read(rctx)
+		rcancel()
 		if err != nil {
 			return int(websocket.CloseStatus(err))
 		}
@@ -719,7 +732,12 @@ func (p *Party) hostLoop(ctx context.Context) {
 			} else if time.Since(typeAt) > 5*time.Second || (sessionType == "" && time.Since(typeAt) > time.Second) {
 				sessionType, typeAt = mvSessionType(), time.Now()
 			}
-			tm, _ := feed.Time()
+			tm, ok := feed.Time()
+			if !ok {
+				// still loading: no time yet, and sending 0 would move the guests to the beginning
+				p.set(func(s *Status) { s.MVOnline = true; s.Feed = nil; s.Status = "Loading stream…" })
+				continue
+			}
 			fs = FeedState{T: "state", ContentID: feed.StreamData.ContentID, Title: feed.StreamData.Title,
 				Live: feed.State != nil && feed.State.Live, Paused: feed.State != nil && feed.State.Paused, Time: tm, At: at,
 				SessionType: sessionType, NewHost: fs.NewHost, Ended: fs.Ended}

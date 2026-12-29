@@ -113,6 +113,7 @@ type fakeMV struct {
 	clockAt  time.Time
 	sets     []float64
 	noFrame  bool
+	loading  bool // the player has no state yet
 }
 
 func (m *fakeMV) step() {
@@ -198,6 +199,8 @@ func (m *fakeMV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, `{"data":{}}`)
 		case strings.Contains(q.Query, "f1LiveTimingClock"):
 			fmt.Fprintf(w, `{"data":{"f1LiveTimingClock":{"paused":false,"systemTime":"%.0f","trackTime":"%.0f"}}}`, nowMs(), nowMs()-m.clockLat*1000)
+		case strings.Contains(q.Query, "players") && m.loading:
+			fmt.Fprint(w, `{"data":{"players":[{"id":"1","type":"ADDITIONAL","state":null,"streamData":{"contentId":"100","channelId":1025,"title":"F1 LIVE"}}]}}`)
 		case strings.Contains(q.Query, "players"):
 			fmt.Fprintf(w, `{"data":{"players":[{"id":"1","type":"ADDITIONAL","state":{"paused":%v,"live":true,"currentTime":%f},"streamData":{"contentId":"100","channelId":1025,"title":"F1 LIVE"}}]}}`,
 				m.paused, 5000+nowMs()/1000-1.79e9-m.latency)
@@ -382,6 +385,19 @@ func TestHostSendsFrame(t *testing.T) {
 		}
 	}
 	check("playing")
+	// the stream loads again: nothing goes out (a time of 0 would send the guests to the beginning)
+	setLoading := func(on bool) { m.mu.Lock(); m.loading = on; m.mu.Unlock() }
+	setLoading(true)
+	time.Sleep(500 * time.Millisecond) // a reading from just before may still be on its way
+	for len(states) > 0 {
+		<-states
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if n := len(states); n > 0 {
+		t.Errorf("%d states sent while the stream was loading, the first at %.1f s", n, (<-states).Time)
+	}
+	setLoading(false)
+	check("loaded again")
 	p.mu.Lock()
 	p.hold = true
 	p.mu.Unlock()
