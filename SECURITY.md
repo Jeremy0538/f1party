@@ -13,7 +13,7 @@ Decisions (2026-11-29)
 
 Network paths
 
-- App to relay: wss://jeremyklootwijk.nl/f1party/ws (party) and https://jeremyklootwijk.nl/f1party/...
+- App to relay: wss://f1party.jeremyklootwijk.nl/ws (party) and https://f1party.jeremyklootwijk.nl/...
   (people, friends, teams, pictures, invites). TLS with normal certificate checks, no insecure fallback.
 - App to GitHub: https://api.github.com and github.com for updates. A download is only installed when its
   SHA-256 matches the release's checksums.txt; a missing or wrong checksum stops the update.

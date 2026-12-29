@@ -13,6 +13,7 @@ import (
 	"log"
 	"math/big"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -31,15 +32,30 @@ import (
 
 var version = "1.0.0"
 
-// Overridable for testing against `wrangler dev`: F1PARTY_RELAY=ws://localhost:8787/f1party/ws
+// Overridable for testing against `wrangler dev`: F1PARTY_RELAY=ws://localhost:8787/ws
 // relayDefault: the live relay; test builds from dev get the test relay instead (build.yml sets it with
 // -ldflags "-X main.relayDefault=…"), so relay changes are tried there before they reach everyone.
-var relayDefault = "wss://jeremyklootwijk.nl/f1party/ws"
+var relayDefault = "wss://f1party.jeremyklootwijk.nl/ws"
 
 var relayURL = envOr("F1PARTY_RELAY", relayDefault)
 
 // onTestRelay: this app talks to the test relay (a test build). It has its own people, teams and parties.
-func onTestRelay() bool { return strings.Contains(relayURL, "/f1party-test/") }
+func onTestRelay() bool { return strings.Contains(relayURL, "://f1party-test.") }
+
+// relayLinkToken: the token in a link the relay hands out ("group" or "friend"), or "": https://f1party.jeremyklootwijk.nl/group/TOKEN. Only from the live or test relay or the one this app uses.
+func relayLinkToken(link, kind string) string {
+	u, err := url.Parse(link)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return ""
+	}
+	r, err := url.Parse(relayURL)
+	own := err == nil && r.Host == u.Host
+	rest, ok := strings.CutPrefix(u.Path, "/"+kind+"/")
+	if !ok || !(own || u.Host == "f1party.jeremyklootwijk.nl" || u.Host == "f1party-test.jeremyklootwijk.nl") {
+		return ""
+	}
+	return groupToken("f1party://group/" + rest)
+}
 
 //go:embed ui.html
 var uiHTML []byte
@@ -55,6 +71,10 @@ func envOr(k, def string) string {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" { // an update tries the new program with this (tryNew)
+		fmt.Println(version)
+		return
+	}
 	openLog()
 	afterUpdate(os.Args[1:])
 	// Started by Windows at sign-in (startup_windows.go): quietly in the tray, no window, no party, nothing
@@ -210,7 +230,7 @@ func main() {
 			windowMinimised = func() bool { return wruntime.WindowIsMinimised(ctx) }
 			restartAfterUpdate = func() { markQuitting(); wruntime.Quit(appCtx) }
 			setupNotifications(ctx, show)
-			// opened again from the tray: look for updates then (F1 Party doesn't check on a timer)
+			// opened again from the tray: look for updates then
 			startTray(func() { show(); checkUpdateSoon(); checkAppVersionsSoon() }, func() { wruntime.Quit(appCtx) })
 			switch {
 			case hostArg(os.Args[1:]):

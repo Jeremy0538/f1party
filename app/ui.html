@@ -1012,7 +1012,7 @@ function updatesTab(group, hint) {
 		catch (e) { res.textContent = e.message; install.disabled = false; }
 	}, "primary hidden");
 	const ago = (t) => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 1 ? "just now" : m === 1 ? "a minute ago" : m < 60 ? m + " minutes ago" : "over an hour ago"; };
-	// Get test builds: the newest build from dev (X.Y.1, X.Y.2…), to try a change before it's released
+	// Get test builds: the newest build from dev (X.Y.Z-test.1, -test.2…), to try a change before it's released
 	const testIn = el("input", { type: "checkbox" });
 	const testRow = el("div", { className: "setrow" }, el("label", { title: "Off: back to the newest normal release" }, testIn, el("span", { textContent: "Get test builds" })));
 	const testBtn = btn("Install the newest test build", "Installs the newest test build, also when you already have it", async () => {
@@ -1067,7 +1067,7 @@ function updatesTab(group, hint) {
 	return el("div", {},
 		group("F1 Party",
 			el("div", { className: "setrow" }, el("span", { className: "setlbl", textContent: "Your version" }), cur),
-			hint("F1 Party looks for updates when it starts and when you open it again from the tray. A new version shows a notification and the red Update button at the top; it installs only when you click it."),
+			hint("F1 Party looks for updates when it starts, when you open it again from the tray and every 6 hours. A new version shows a notification and the red Update button at the top; it installs only when you click it."),
 			el("div", { className: "row", style: "gap:8px; margin-top:4px" }, checkBtn, install),
 			res),
 		group("Test builds",

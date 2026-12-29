@@ -19,7 +19,7 @@ Automatic tests (go test ./... in app/) cover the logic. This list is for what o
 - [ ] Starting: the bar at the top slides in, then the page fades in. Nothing jumps or flickers.
 - [ ] With "reduce motion" on in the system: nothing slides or fades, everything just appears.
 - [ ] A new version on GitHub: one notification "F1 Party X is out", a red Update button at the top and a red dot on the gear. Nothing installs by itself.
-- [ ] Click Update: it downloads, F1 Party restarts by itself and you are still in your party.
+- [ ] Click Update: the button counts up to 100%, F1 Party restarts by itself and you are still in your party.
 - [ ] (Windows) Close F1 Party to the tray, open it again from the tray: it looks for updates then (Settings, Updates shows "checked just now").
 - [ ] Settings, Updates, Check for updates: says "You have the newest version" or shows the install button.
 

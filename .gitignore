@@ -5,3 +5,5 @@ app/build/bin/
 app/frontend/
 app/build/windows/installer/wails_tools.nsh
 app/build/windows/installer/tmp/
+app/f1party
+app/f1party.exe

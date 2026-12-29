@@ -8,7 +8,7 @@ import (
 
 // Planned parties and RSVP (#24), against a local relay:
 //
-//	F1PARTY_TEST_RELAY=ws://localhost:8787/f1party/ws go test -run TestPlanRSVP
+//	F1PARTY_TEST_RELAY=ws://localhost:8787/ws go test -run TestPlanRSVP
 func TestPlanRSVP(t *testing.T) {
 	relay := os.Getenv("F1PARTY_TEST_RELAY")
 	if relay == "" {

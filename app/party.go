@@ -36,6 +36,9 @@ type FeedState struct {
 	// Track: real-world time (UTC ms) of the frame the host shows at At, from MultiViewer's live timing
 	// clock. Live streams are compared on this, since their player positions differ per computer.
 	Track float64 `json:"track,omitempty"`
+	// Frame: the same from the picture itself (frame.go), since 1.23. Exact; Track is only for when a player
+	// can't tell its frame's time.
+	Frame float64 `json:"frame,omitempty"`
 	// CountdownAt: relay time (ms) at which everyone starts playing together ("Start together").
 	CountdownAt float64 `json:"countdown,omitempty"`
 	// Resync: goes up each time the host asks everyone to sync to them now.
@@ -412,6 +415,13 @@ func (p *Party) Quit() {
 
 func (p *Party) connLoop(ctx context.Context, mode, code, name string) {
 	backoff := time.Second
+	pause := func() { // before connecting again: longer each time
+		select {
+		case <-ctx.Done():
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, 15*time.Second)
+	}
 	for ctx.Err() == nil {
 		u := relayURL + "?" + url.Values{"room": {code}, "role": {mode}, "name": {name + "#" + p.id}}.Encode()
 		// id + secret: the relay checks who we are (no one else can show up as us or take over our party)
@@ -424,15 +434,10 @@ func (p *Party) connLoop(ctx context.Context, mode, code, name string) {
 		if err != nil {
 			p.set(func(s *Status) { s.Connected = false; s.Status = "Can't reach the party server, retrying…" })
 			log.Printf("relay dial: %v", err)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			backoff = min(backoff*2, 15*time.Second)
+			pause()
 			continue
 		}
-		backoff = time.Second
+		upSince := time.Now()
 		c.SetReadLimit(1 << 16)
 		p.mu.Lock()
 		if ctx.Err() != nil { // this party was left meanwhile
@@ -479,6 +484,11 @@ func (p *Party) connLoop(ctx context.Context, mode, code, name string) {
 			}()
 			return
 		}
+		// a relay that hangs up at once (a full party) isn't asked again without a pause
+		if time.Since(upSince) > 30*time.Second {
+			backoff = time.Second
+		}
+		pause()
 	}
 }
 
@@ -493,6 +503,10 @@ func (p *Party) send(v any) {
 	defer cancel()
 	_ = wsjson.Write(ctx, c, v)
 }
+
+// relayQuiet: the relay answers a ping every 5 s; nothing at all for this long means the line is dead (sleep,
+// another network), which the system itself may only notice after minutes. A variable for the tests.
+var relayQuiet = 15 * time.Second
 
 // readLoop handles relay messages until the connection ends. It returns the relay's close code: 4001 this host
 // connection was replaced by another host, 4003 someone else hosts the party, 4004 too many wrong codes.
@@ -528,7 +542,9 @@ func (p *Party) readLoop(ctx context.Context, c *websocket.Conn) int {
 		}
 	}()
 	for {
-		_, data, err := c.Read(ctx)
+		rctx, rcancel := context.WithTimeout(ctx, relayQuiet)
+		_, data, err := c.Read(rctx)
+		rcancel()
 		if err != nil {
 			return int(websocket.CloseStatus(err))
 		}
@@ -651,6 +667,7 @@ func (p *Party) hostLoop(ctx context.Context) {
 	var typeFor string     // the session sessionType belongs to
 	var startedFor float64 // countdown that has been started
 	var held *FeedState    // pause just for the host: the party's position when it started
+	var frames frameClock  // live: the time of the frame on screen
 	t := time.NewTicker(250 * time.Millisecond)
 	defer t.Stop()
 	for {
@@ -715,13 +732,32 @@ func (p *Party) hostLoop(ctx context.Context) {
 			} else if time.Since(typeAt) > 5*time.Second || (sessionType == "" && time.Since(typeAt) > time.Second) {
 				sessionType, typeAt = mvSessionType(), time.Now()
 			}
-			tm, _ := feed.Time()
+			tm, ok := feed.Time()
+			if !ok {
+				// still loading: no time yet, and sending 0 would move the guests to the beginning
+				p.set(func(s *Status) { s.MVOnline = true; s.Feed = nil; s.Status = "Loading stream…" })
+				continue
+			}
 			fs = FeedState{T: "state", ContentID: feed.StreamData.ContentID, Title: feed.StreamData.Title,
 				Live: feed.State != nil && feed.State.Live, Paused: feed.State != nil && feed.State.Paused, Time: tm, At: at,
 				SessionType: sessionType, NewHost: fs.NewHost, Ended: fs.Ended}
 			if fs.Live {
 				if track, ok := trackAt(atLocal); ok {
 					fs.Track = track
+				}
+				if f, ok := frames.read(feed); ok {
+					fs.Frame = f.at(atLocal)
+				}
+			}
+			// partyGoesOn: where the party is while (and right after) the host is paused just for themselves
+			partyGoesOn := func() {
+				d := at - held.At
+				fs.Paused, fs.Time, fs.At = false, held.Time+d/1000, at
+				if fs.Track, fs.Frame = 0, 0; held.Track > 0 {
+					fs.Track = held.Track + d
+				}
+				if held.Frame > 0 {
+					fs.Frame = held.Frame + d
 				}
 			}
 			// Paused just for the host: guests keep going from where the party was; on play the host catches up.
@@ -733,13 +769,14 @@ func (p *Party) hostLoop(ctx context.Context) {
 				h := fs
 				held = &h
 			case hold && held != nil:
-				fs.Paused, fs.Time, fs.At = false, held.Time+(at-held.At)/1000, at
+				partyGoesOn()
 			case !hold && held != nil:
-				catchUp := held.Time + (at-held.At)/1000
+				before := tm
+				partyGoesOn()
+				catchUp := fs.Time
 				held = nil
 				_ = playerSeek(feed.ID, catchUp+0.3)
-				measureCorrection("seek", "host's pause just for them ended", catchUp+0.3-tm, fs.Live, map[string]any{"host": true})
-				fs.Time, fs.Paused = catchUp, false
+				measureCorrection("seek", "host's pause just for them ended", catchUp+0.3-before, fs.Live, map[string]any{"host": true})
 			}
 
 			// Start together: hold the frame until the moment, then play (guests do the same at that moment)
@@ -885,8 +922,12 @@ func (p *Party) guestLoop(ctx context.Context) {
 		debugWait   time.Time // waiting since then for MultiViewer's debug port, to open the setup
 		debugFor    string    // the session that wait is for
 		loggedAt    time.Time
+		frames      frameClock   // live: the time of the frame on screen (frame.go); without it the timing clock
+		follow      liveFollow   // live, on the frame: when to correct
 		gm          guestMeasure // measurement mode: the gap every second and the corrections (measure.go)
 		laterWhy    string
+		frameSeen   bool // live: the gap has been measured on the picture in this party
+		frameSeenAt time.Time
 	)
 	// the previous loop finishes first (a guest's puts its target latency back, so this one doesn't take
 	// that as the original)
@@ -1302,9 +1343,26 @@ func (p *Party) guestLoop(ctx context.Context) {
 			liveEventAt, liveBlind, liveOverSince, liveVerify, eventPending = time.Now(), false, time.Time{}, false, true
 		}
 		gm.seen(target, host.Paused)
-		// Live: player positions differ per computer, so compare the real-world time on screen instead.
-		liveTrack := false
-		if host.Live && host.Track > 0 {
+		// Live: player positions differ per computer, so compare the real-world time on screen instead: of the
+		// picture itself, or else from the timing clock.
+		liveTrack, onFrame := false, false
+		if host.Live && host.Frame > 0 {
+			if own, ok := frames.read(feed); ok {
+				hostFrame := host.Frame
+				if !host.Paused {
+					hostFrame += now - host.At
+				}
+				d, liveTrack, onFrame = (own.at(nowLocal)-hostFrame)/1000, true, true
+				if autoWhy != "gap too big" || force || !frameSeen {
+					follow.moved()
+				}
+				follow.asked = follow.asked || force
+				frameSeenAt = time.Now()
+				frameSeen, latencyBusy, liveVerify, liveOverSince = true, false, false, time.Time{}
+			}
+		}
+		// (the picture's time is out for a moment: wait for it, rather than correct on the less exact clock)
+		if !onFrame && host.Live && host.Track > 0 && (frameSeenAt.IsZero() || time.Since(frameSeenAt) > 30*time.Second) {
 			if own, ok := trackAt(nowLocal); ok {
 				hostTrack := host.Track
 				if !host.Paused {
@@ -1346,7 +1404,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 			// correction
 			liveVerify = false
 		}
-		if liveTrack {
+		if liveTrack && !onFrame {
 			if liveVerify && !latencyBusy && time.Now().After(liveVerifyAt) {
 				// MultiViewer is at the new target: the gap should have moved by about the step. If it
 				// barely moved, the measurement doesn't follow small steps: correcting again would only push the
@@ -1388,6 +1446,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 			return time.Since(liveOverSince) >= liveDriftFor && time.Since(liveLastCorr) >= liveCorrEvery
 		}
 		mLive, mTrack = host.Live || feed.State.Live, liveTrack
+		gm.onFrame = onFrame
 		if !host.Live || liveTrack {
 			drift = &d // live without timing: positions differ per computer, so no number rather than a wrong one
 		}
@@ -1420,10 +1479,44 @@ func (p *Party) guestLoop(ctx context.Context) {
 		live := host.Live || feed.State.Live
 		// a Sync to host while MultiViewer still moves to our last target: kept until it is there (taken up
 		// again before the pause/play mirror above, so that one runs with it)
-		if live && liveTrack && latencyOK && force && latencyBusy {
+		if live && liveTrack && !onFrame && latencyOK && force && latencyBusy {
 			force, syncLater, laterWhy = false, true, corrWhy
 		}
 		switch {
+		case live && onFrame && (host.Paused || feed.State.Paused):
+			// nothing to move while it stands still: play lines it up (hostMoved is an event)
+			status = "Paused with the host"
+		case live && onFrame && (auto || follow.asked) && follow.due(time.Now(), d):
+			// MultiViewer holds a live stream at its target latency (a seek would be undone): give it the one that
+			// puts the picture where the host's is. It plays a bit faster or slower, or skips for a big gap.
+			if origLatency == 0 {
+				origLatency = frames.last.Base // (asking MultiViewer again can fail, or it has none saved yet)
+			}
+			set, limit, err := frames.follow(d)
+			follow.did(time.Now(), d)
+			if err != nil {
+				log.Printf("live: can't set the target latency: %v", err)
+				status = "Syncing…"
+				break
+			}
+			measureCorrection("latency", corrWhy, -d, true, map[string]any{"gap": round2(d), "to": round2(set), "frame": true})
+			log.Printf("live: %.2f s off the host's picture, target latency %.1f s (%s)", d, set, corrWhy)
+			settleUntil, pendingSync, measureLead = time.Now().Add(3*time.Second), false, false
+			status = "Syncing…"
+			if limit {
+				status = fmt.Sprintf("%.1f s off the host (target latency at its limit)", math.Abs(d))
+			}
+		case live && onFrame:
+			switch {
+			case math.Abs(d) <= 2*frameTol:
+				status = "In sync (live)"
+			case follow.travelling(time.Now()):
+				status = "Syncing…"
+			case !auto:
+				status = fmt.Sprintf("%.1f s off the host · auto-sync is off", math.Abs(d))
+			default:
+				status = fmt.Sprintf("%.1f s off the host", math.Abs(d))
+			}
 		case ((force && math.Abs(d) > liveTol/2) || (auto && liveAuto() && time.Now().After(settleUntil) && !pendingSync)) &&
 			live && liveTrack && latencyOK && !latencyBusy:
 			// live: MultiViewer holds the stream at its target latency (a seek would be undone), so move that
@@ -1693,7 +1786,7 @@ func (p *Party) HostSession() (contentID, sessionType string) {
 // to size. Returns false for a state that can't be right; the guest then keeps the last good one.
 func cleanHostState(fs *FeedState) bool {
 	finite := func(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 }
-	if !finite(fs.Time) || fs.Time > 7*24*3600 || !finite(fs.At) || !finite(fs.Track) || !finite(fs.CountdownAt) {
+	if !finite(fs.Time) || fs.Time > 7*24*3600 || !finite(fs.At) || !finite(fs.Track) || !finite(fs.Frame) || !finite(fs.CountdownAt) {
 		return false
 	}
 	if fs.ContentID != "" && !plainID(fs.ContentID, 40) {

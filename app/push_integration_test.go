@@ -8,7 +8,7 @@ import (
 
 // The push line, against a local relay (see TestPeopleFlow):
 //
-//	F1PARTY_TEST_RELAY=ws://localhost:8787/f1party/ws go test -run TestPushLine
+//	F1PARTY_TEST_RELAY=ws://localhost:8787/ws go test -run TestPushLine
 //
 // B keeps a push line open; what A does for B (a friend request, accepting B's) pokes B within a second.
 func TestPushLine(t *testing.T) {

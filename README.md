@@ -53,9 +53,10 @@ Also in the app:
   Quit), so calendar notifications and plans keep working. Starting F1 Party again brings the window back.
 - **Party ends by itself** when you're done watching: MultiViewer closed for 3 minutes after it ran in the party
   (a MultiViewer restart is shorter). Or end it yourself with **End party** (host) / **Leave** (guest).
-- **Updates**: a "Update to x.y" button appears when a newer release is out. On Windows it installs the new
-  version itself (checked against the release's `checksums.txt`) and restarts; right after starting, outside a
-  party, it updates on its own. Elsewhere the button opens the release page.
+- **Updates**: a "Update to x.y" button appears when a newer release is out. On Windows and
+  Linux a click installs the new version (checked against the release's `checksums.txt`) and restarts F1 Party;
+  if the new version can't start, the old one goes back. Nothing installs by itself. Elsewhere the button opens
+  the release page.
 - **Sync now**: a guest jumps to the host right away and takes the onboards along; the host lines up their own
   onboards with their main stream.
 - **Main stream**: everything syncs with the stream on your main monitor (usually F1 Live); without one there,
@@ -98,8 +99,8 @@ First launch warnings (the app isn't signed):
 - **Linux:** needs WebKitGTK (`libwebkit2gtk-4.1-0`, installed on most desktops), then
   `chmod +x F1Party-linux && ./F1Party-linux`
 
-Keep F1 Party running while watching (the tray is enough). Live sessions: a guest who is ahead waits for the host;
-one who is behind can't be pulled forward (live streams can't skip ahead).
+Keep F1 Party running while watching (the tray is enough). Live sessions: MultiViewer plays a guest's
+stream a little faster or slower until it shows the same moment as the host's (a big gap is skipped).
 
 ## Developer notes
 
@@ -112,7 +113,7 @@ one who is behind can't be pulled forward (live streams can't skip ahead).
   `window.f1mv.setupManager.restoreSetup`, like MultiViewer's own "Open setup" dialog (`app/mvapp.go`).
   Stream Deck plugin: `app/plugin.go` talks to it on `127.0.0.1:9335`; the host sends its session type
   (Race / Qualifying / Practice) with its feed state so the guest's plugin knows which layout to open.
-- `relay/`: Cloudflare Worker + Durable Object (one per party code) at `wss://jeremyklootwijk.nl/f1party/ws`.
+- `relay/`: Cloudflare Worker + Durable Object (one per party code) at `wss://f1party.jeremyklootwijk.nl/ws`.
   Relays the host's world-feed position and answers clock pings.
 
 ## How sync works
@@ -122,16 +123,17 @@ Everyone shares one clock: each app pings the relay and keeps the offset of the 
 - **Host:** every 250 ms reads its main stream (the one on the main monitor, else F1 LIVE, else
   INTERNATIONAL): content id, position, paused,
   live. It sends that once a second and at once on pause/play/seek/new session, stamped with the shared clock.
-  For live streams it also sends the real-world time of the frame on screen (`track`, from MultiViewer's live
-  timing clock).
+  For live streams it also sends the real-world time of the frame on screen (`frame`, from the video itself;
+  `track`, from MultiViewer's live timing clock, is the fallback).
 - **Guest:** works out where the host is *now* (position + time since the stamp), opens the host's session
   if needed, mirrors pause/play, and seeks when it is more than 0.3 s off (plus a learned lead for the
   stream's own seek delay); then MultiViewer's `playerSync` pulls the onboards along.
 - **Replays** are compared on the player position: the same content has the same timeline on every computer.
 - **Live** streams are compared on the real-world time on screen, since player positions differ per computer
-  (each joined the stream at a different moment). A guest off by more than 0.5 s moves by the difference;
-  forward stops at the live edge. Without timing data it falls back to pausing a guest that's ahead.
-  (Live is not yet tested with a real session.)
+  (each joined the stream at a different moment). MultiViewer keeps a live stream at a target latency, so a guest
+  that is more than 0.4 s off gets the target that puts its picture where the host's is: at once after joining, a
+  pause, play or skip, otherwise only when the gap lasts 3 s (`app/frame.go`). Tested against a simulated live
+  stream, not yet in a real session.
 - MultiViewer reports a player's position only every few seconds; between reports the apps extrapolate
   (`interpolatedCurrentTime`), which holds while a stream plays smoothly.
 - **Start together:** the host pauses, everyone seeks to that frame, a 5-second countdown runs (five red
@@ -145,8 +147,9 @@ Needs Go and the Wails CLI (`go install github.com/wailsapp/wails/v2/cmd/wails@v
 
     ./build.sh            # builds this computer's version into app/build/bin/
 
-All platforms: GitHub Actions (`.github/workflows/build.yml`). Run it by hand from the Actions tab, or push a
-tag like `v0.2.0` to also publish a release with `F1Party-windows.exe`, `F1Party-windows-setup.exe` and `F1Party-linux`.
+All platforms: GitHub Actions (`.github/workflows/build.yml`). The file `VERSION` holds the version being worked on:
+a push to dev publishes a test build (`X.Y.Z-test.N`), a push to master the release (`X.Y.Z`), with
+`F1Party-windows.exe`, `F1Party-windows-setup.exe` and `F1Party-linux`.
 
 Install your own build on this PC (Start menu entry, can be pinned to the taskbar):
 
@@ -154,13 +157,12 @@ Install your own build on this PC (Start menu entry, can be pinned to the taskba
 
 ## Test locally
     cd relay && npx wrangler dev --port 8787 --local
-    F1PARTY_RELAY=ws://localhost:8787/f1party/ws ./app/build/bin/F1Party
+    F1PARTY_RELAY=ws://localhost:8787/ws ./app/build/bin/F1Party
 
 ## Deploy relay
-The join page for invite links (`/f1party/join/CODE`) is part of the relay; it needs a redeploy before
-invites show the one-click link (the app checks for it and leaves the link out until then).
-
-    cd relay && npx wrangler login && npx wrangler deploy     # route jeremyklootwijk.nl/f1party/*
+GitHub does it (`.github/workflows/relay.yml`): dev deploys `f1party-test.jeremyklootwijk.nl`, master
+`f1party.jeremyklootwijk.nl`, after the tests and only when `relay/` changed. The relay passes party messages on without
+looking at them, so new features in the app rarely need a relay change.
 
 
 ## Contributing
