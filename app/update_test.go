@@ -163,3 +163,20 @@ func TestWaitForExit(t *testing.T) {
 		t.Errorf("waited %v for a process of 1 s", d)
 	}
 }
+
+// F1 Party started again while it downloads an update (an invite link): the download stays.
+func TestSecondStartKeepsDownload(t *testing.T) {
+	self, err := selfPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(filepath.Dir(self), updateNew)
+	if err := os.WriteFile(f, []byte("half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(f)
+	afterUpdate(nil)
+	if _, err := os.Stat(f); err != nil {
+		t.Errorf("the download is gone: %v", err)
+	}
+}

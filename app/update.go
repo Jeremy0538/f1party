@@ -578,7 +578,9 @@ func swapExe(u *Update, self string, progress func(int)) error {
 		err = fmt.Errorf("the new version can't be started, so the old one is back (%v)", err)
 		os.Rename(self, tmp)
 	}
-	os.Rename(old, self)
+	if back := os.Rename(old, self); back != nil {
+		return fmt.Errorf("the old version couldn't be put back either: download F1 Party again from the release page (%v)", back)
+	}
 	return err
 }
 
@@ -599,11 +601,10 @@ func tryNew(exe, v string) error {
 }
 
 // afterUpdate runs first in the new program: wait until the old one has quit (it holds the single-instance
-// lock), and clean up what the update left.
+// lock), and remove that one. Not updateNew: every start comes here, also one while F1 Party is downloading it.
 func afterUpdate(args []string) {
 	if self, err := selfPath(); err == nil {
 		defer os.Remove(self + ".old")
-		defer os.Remove(filepath.Join(filepath.Dir(self), updateNew))
 	}
 	for i, a := range args {
 		if a != "--after-update" {

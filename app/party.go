@@ -1490,9 +1490,7 @@ func (p *Party) guestLoop(ctx context.Context) {
 			// MultiViewer holds a live stream at its target latency (a seek would be undone): give it the one that
 			// puts the picture where the host's is. It plays a bit faster or slower, or skips for a big gap.
 			if origLatency == 0 {
-				if cur, err := mvTargetLatency(); err == nil {
-					origLatency = cur
-				}
+				origLatency = frames.last.Base // (asking MultiViewer again can fail, or it has none saved yet)
 			}
 			set, limit, err := frames.follow(d)
 			follow.did(time.Now(), d)

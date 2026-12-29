@@ -179,8 +179,8 @@ func (m *fakeMV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if m.noFrame {
 				v = map[string]any{"error": "no frame time"}
 			}
-		} else {
-			v = m.target
+		} else if v = m.target; len(m.sets) == 0 {
+			v = nil // never changed: MultiViewer has no target latency saved
 		}
 		m.mu.Unlock()
 		_ = wsjson.Write(r.Context(), c, map[string]any{"id": req.ID, "result": map[string]any{"result": map[string]any{"value": v}}})
