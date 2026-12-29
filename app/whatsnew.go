@@ -15,6 +15,8 @@ type newsItem struct {
 var whatsNew = []newsItem{
 	{"1.23.0", "Live sessions: F1 Party now compares the picture itself instead of MultiViewer's timing clock, so a guest lines up with the host once and stays there, without speeding up and slowing down all the time.", "sync"},
 	{"1.23.0", "F1 Party has its own address: f1party.jeremyklootwijk.nl. Versions before 1.23 can no longer reach the party server, so everyone needs this update.", ""},
+	{"1.23.0", "Updating is safer: it shows how far the download is, and when the new version can't start on your computer the old one stays. F1 Party also looks for updates every 6 hours while it's open.", "updates"},
+	{"1.23.0", "Steadier parties: F1 Party notices a lost connection within seconds and reconnects, and guests no longer jump to the beginning while the host's stream is loading.", ""},
 	{"1.21.0", "A planned party no longer opens everything by itself: at its time you get a notification, and F1 Party asks whether to open it now (Open or Not now).", ""},
 	{"1.21.0", "Live sessions: a guest ahead of or behind the host now really gets in sync. F1 Party moves MultiViewer's target latency to match the host (MultiViewer undid a jump), and puts it back when you leave the party.", ""},
 	{"1.19.0", "Planned parties show up in your friends' and teammates' calendar: they answer Going, Maybe or Not going, and everyone invited sees who comes. Answering never stops anyone from joining.", ""},

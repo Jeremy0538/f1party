@@ -53,9 +53,10 @@ Also in the app:
   Quit), so calendar notifications and plans keep working. Starting F1 Party again brings the window back.
 - **Party ends by itself** when you're done watching: MultiViewer closed for 3 minutes after it ran in the party
   (a MultiViewer restart is shorter). Or end it yourself with **End party** (host) / **Leave** (guest).
-- **Updates**: a "Update to x.y" button appears when a newer release is out. On Windows it installs the new
-  version itself (checked against the release's `checksums.txt`) and restarts; right after starting, outside a
-  party, it updates on its own. Elsewhere the button opens the release page.
+- **Updates**: a "Update to x.y" button appears when a newer release is out. On Windows and
+  Linux a click installs the new version (checked against the release's `checksums.txt`) and restarts F1 Party;
+  if the new version can't start, the old one goes back. Nothing installs by itself. Elsewhere the button opens
+  the release page.
 - **Sync now**: a guest jumps to the host right away and takes the onboards along; the host lines up their own
   onboards with their main stream.
 - **Main stream**: everything syncs with the stream on your main monitor (usually F1 Live); without one there,

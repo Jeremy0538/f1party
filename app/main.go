@@ -71,6 +71,10 @@ func envOr(k, def string) string {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" { // an update tries the new program with this (tryNew)
+		fmt.Println(version)
+		return
+	}
 	openLog()
 	afterUpdate(os.Args[1:])
 	// Started by Windows at sign-in (startup_windows.go): quietly in the tray, no window, no party, nothing
@@ -226,7 +230,7 @@ func main() {
 			windowMinimised = func() bool { return wruntime.WindowIsMinimised(ctx) }
 			restartAfterUpdate = func() { markQuitting(); wruntime.Quit(appCtx) }
 			setupNotifications(ctx, show)
-			// opened again from the tray: look for updates then (F1 Party doesn't check on a timer)
+			// opened again from the tray: look for updates then
 			startTray(func() { show(); checkUpdateSoon(); checkAppVersionsSoon() }, func() { wruntime.Quit(appCtx) })
 			switch {
 			case hostArg(os.Args[1:]):

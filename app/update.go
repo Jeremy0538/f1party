@@ -1,30 +1,38 @@
 package main
 
-// Updates: checks the latest GitHub release now and then. On Windows and Linux the app updates itself: it
-// downloads the new F1Party-windows.exe or F1Party-linux, checks it against the release's checksums.txt, puts
-// it in place of the running program and starts again (and rejoins the party it was in). On Linux only when
-// F1 Party may write its own folder (not for a package install in /usr). Elsewhere the update is a link.
+// Updates, the same way Clipper does them. The check reads github.com itself (the release feed, the "latest"
+// redirect and the release's checksums.txt) and not GitHub's API, which allows only 60 requests an hour per
+// internet connection. On Windows and Linux the app updates itself: it downloads the new F1Party-windows.exe or
+// F1Party-linux, checks its SHA-256, tries it (Linux), puts it in place of the running program and starts it (it
+// rejoins the party). When the new one can't start, the old one goes back. On Linux only when F1 Party may write
+// its own folder (not for a package install in /usr). Elsewhere the update is a link.
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
-const releasesAPI = "https://api.github.com/repos/Jeremy0538/f1party/releases/latest"
+// githubRepo: where the releases are (a variable for the tests).
+var githubRepo = "https://github.com/Jeremy0538/f1party"
 
 // ReleasesPage is where the update link points (also allowed by /api/openurl).
 const ReleasesPage = "https://github.com/Jeremy0538/f1party/releases/latest"
@@ -35,16 +43,15 @@ const updateChecksums = "checksums.txt"
 var updateExe = map[string]string{"windows": "F1Party-windows.exe", "linux": "F1Party-linux"}[runtime.GOOS]
 
 type Update struct {
-	Version string `json:"version"`
-	URL     string `json:"url"`
-	Auto    bool   `json:"auto"`            // this app can install it itself
-	Busy    string `json:"busy,omitempty"`  // installing: what it is doing
-	Error   string `json:"error,omitempty"` // the last install failed
-	exe     string // download URL of the new exe
-	sums    string // download URL of checksums.txt
-	setup   string // download URL of the Windows installer (for an install the app can't write to itself)
-	Test    bool   `json:"test,omitempty"` // a test build (X.Y.Z-test.N from dev)
-	forced  bool   // Install the newest test build: also when it's the running version
+	Version  string `json:"version"`
+	URL      string `json:"url"`
+	Auto     bool   `json:"auto"`            // this app can install it itself
+	Busy     string `json:"busy,omitempty"`  // installing: what it is doing
+	Error    string `json:"error,omitempty"` // the last install failed
+	exeSum   string // SHA-256 of the new program, from checksums.txt
+	setupSum string // and of the Windows installer (for an install the app can't write to itself)
+	Test     bool   `json:"test,omitempty"` // a test build (X.Y.Z-test.N from dev)
+	forced   bool   // Install the newest test build: also when it's the running version
 }
 
 // updateSetup: the Windows installer in a release. It's used when F1 Party sits where it can't replace
@@ -73,13 +80,17 @@ var lastCheck struct {
 	err    string
 }
 
-// watchUpdates: look for a new version when F1 Party starts and when it's opened again from the tray (and
-// on Settings → Updates → Check for updates), not on a timer.
+// watchUpdates: look for a new version when F1 Party starts, when it's opened again from the tray (and on
+// Settings → Updates → Check for updates), and every 6 hours: it can run in the tray for days.
 func (p *Party) watchUpdates() {
-	check := func() { _, _ = p.checkUpdate() }
-	check()
-	for range updateCheckNow {
-		check()
+	for {
+		if _, err := p.checkUpdate(); err != nil {
+			log.Printf("update check: %v", err)
+		}
+		select {
+		case <-updateCheckNow:
+		case <-time.After(6 * time.Hour):
+		}
 	}
 }
 
@@ -116,9 +127,6 @@ func (p *Party) LastUpdateCheck() UpdateCheck {
 	return out
 }
 
-// releasesList: every release, test builds (pre-releases) included, newest first.
-const releasesList = "https://api.github.com/repos/Jeremy0538/f1party/releases?per_page=30"
-
 // isTestBuild: X.Y.Z-test.N is a test build made from dev; every X.Y.Z is a release for everyone (the same
 // rule as Clipper). Up to 1.22 test builds were X.Y.N; GitHub's pre-release mark tells those apart.
 func isTestBuild(v string) bool { return strings.Contains(v, "-test.") }
@@ -129,83 +137,141 @@ func baseVersion(v string) string { b, _, _ := strings.Cut(v, "-"); return b }
 // testBuildsOn: Settings → Updates → Get test builds.
 func testBuildsOn() bool { return loadConfig().TestBuilds }
 
-type ghRelease struct {
-	Tag        string `json:"tag_name"`
-	Draft      bool   `json:"draft"`
-	Prerelease bool   `json:"prerelease"`
-	Assets     []struct {
-		Name string `json:"name"`
-		URL  string `json:"browser_download_url"`
-	} `json:"assets"`
+var releaseTag = regexp.MustCompile(`^v?(\d+\.\d+\.\d+(?:-test\.\d+)?)$`)
+
+// tagVersion: ".../releases/tag/v1.23.0" or the feed's "tag:github.com,2008:Repository/1/v1.23.0" -> "1.23.0".
+func tagVersion(s string) string {
+	if m := releaseTag.FindStringSubmatch(s[strings.LastIndex(s, "/")+1:]); m != nil {
+		return m[1]
+	}
+	return ""
 }
 
-// newestRelease: the newest stable release, or with test builds on the newest release of any kind.
-func newestRelease(test bool) (*Update, error) { return newestReleaseOf(test, false) }
-
-// newestReleaseOf: with onlyTest just the test builds (pre-releases), also when a newer release is out.
-func newestReleaseOf(test, onlyTest bool) (*Update, error) {
-	c := &http.Client{Timeout: 10 * time.Second}
-	url := releasesAPI
-	if test {
-		url = releasesList
+func githubGet(c *http.Client, url string) (*http.Response, error) {
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, err
 	}
-	req, _ := http.NewRequest("GET", url, nil)
-	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "F1Party/"+version)
 	res, err := c.Do(req)
 	if err != nil {
 		return nil, errors.New("couldn't reach GitHub: check your internet connection")
 	}
+	return res, nil
+}
+
+func githubStatus(res *http.Response) error {
+	return fmt.Errorf("GitHub didn't answer as expected (%d): try again later", res.StatusCode)
+}
+
+// latestRelease: the version GitHub's "latest" link goes to (never a test build).
+func latestRelease() (string, error) {
+	c := &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := githubGet(c, githubRepo+"/releases/latest")
+	if err != nil {
+		return "", err
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusFound {
+		return "", githubStatus(res)
+	}
+	return tagVersion(res.Header.Get("Location")), nil
+}
+
+// feedVersions: the 10 newest releases of any kind, from the release feed.
+func feedVersions() ([]string, error) {
+	res, err := githubGet(&http.Client{Timeout: 20 * time.Second}, githubRepo+"/releases.atom")
+	if err != nil {
+		return nil, err
+	}
 	defer res.Body.Close()
-	if res.StatusCode == 403 || res.StatusCode == 429 {
-		return nil, errors.New("GitHub asks to wait a bit before checking again: try again in a few minutes")
+	if res.StatusCode != http.StatusOK {
+		return nil, githubStatus(res)
 	}
-	var list []ghRelease
+	var feed struct {
+		Entries []struct {
+			ID string `xml:"id"`
+		} `xml:"entry"`
+	}
+	if err := xml.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&feed); err != nil {
+		return nil, errors.New("GitHub's release list can't be read: try again later")
+	}
+	var out []string
+	for _, e := range feed.Entries {
+		if v := tagVersion(e.ID); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out, nil
+}
+
+// newestVersion: the newest release, with test builds on the newest of any kind ("" = none). The latest release
+// counts there too: more than 10 test builds can push it out of the feed. With onlyTest just the test builds.
+func newestVersion(test, onlyTest bool) (string, error) {
+	var all []string
 	if test {
-		err = json.NewDecoder(res.Body).Decode(&list)
-	} else {
-		var r ghRelease
-		if err = json.NewDecoder(res.Body).Decode(&r); err == nil {
-			list = []ghRelease{r}
+		feed, err := feedVersions()
+		if err != nil {
+			return "", err
+		}
+		all = feed
+	}
+	if !onlyTest {
+		v, err := latestRelease()
+		if err != nil {
+			return "", err
+		}
+		all = append(all, v)
+	}
+	best := ""
+	for _, v := range all {
+		if v != "" && (!onlyTest || isTestBuild(v)) && (best == "" || compareVersions(v, best) > 0) {
+			best = v
 		}
 	}
-	if res.StatusCode != 200 || err != nil {
-		return nil, fmt.Errorf("GitHub didn't answer as expected (%d): try again later", res.StatusCode)
-	}
-	var best *ghRelease
-	for i := range list {
-		r := &list[i]
-		if r.Draft || (r.Prerelease && !test) || (onlyTest && !r.Prerelease) {
-			continue
-		}
-		if best == nil || compareVersions(strings.TrimPrefix(r.Tag, "v"), strings.TrimPrefix(best.Tag, "v")) > 0 {
-			best = r
-		}
-	}
-	if best == nil {
-		return nil, nil
-	}
-	v := strings.TrimPrefix(best.Tag, "v")
-	u := &Update{Version: v, URL: ReleasesPage, Test: best.Prerelease || isTestBuild(v)}
+	return best, nil
+}
+
+// updateTo: the update to version v, with the checksums of its files. Without them (still uploading) it is only
+// a link for now.
+func updateTo(v string) (*Update, error) {
+	u := &Update{Version: v, URL: ReleasesPage, Test: isTestBuild(v)}
 	if u.Test {
-		u.URL = "https://github.com/Jeremy0538/f1party/releases/tag/" + best.Tag
+		u.URL = githubRepo + "/releases/tag/v" + v
 	}
-	for _, a := range best.Assets {
-		if !strings.HasPrefix(a.URL, "https://github.com/") {
-			continue
-		}
-		switch a.Name {
-		case updateExe:
-			u.exe = a.URL
-		case updateChecksums:
-			u.sums = a.URL
-		case updateSetup:
-			u.setup = a.URL
-		}
+	sums, err := releaseSums(v)
+	if err != nil {
+		return nil, err
 	}
-	u.Auto = updateExe != "" && u.exe != "" && u.sums != "" &&
-		(selfWritable() || (runtime.GOOS == "windows" && u.setup != ""))
+	u.exeSum, u.setupSum = sums[updateExe], sums[updateSetup]
+	u.Auto = updateExe != "" && u.exeSum != "" && (selfWritable() || (runtime.GOOS == "windows" && u.setupSum != ""))
 	return u, nil
+}
+
+func releaseFile(v, name string) string { return githubRepo + "/releases/download/v" + v + "/" + name }
+
+// releaseSums reads a release's checksums.txt ("<sha256>  <name>" per line); empty when it isn't there yet.
+func releaseSums(v string) (map[string]string, error) {
+	res, err := githubGet(&http.Client{Timeout: 20 * time.Second}, releaseFile(v, updateChecksums))
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	sums := map[string]string{}
+	if res.StatusCode == http.StatusNotFound {
+		return sums, nil
+	}
+	if res.StatusCode != http.StatusOK {
+		return nil, githubStatus(res)
+	}
+	sc := bufio.NewScanner(io.LimitReader(res.Body, 1<<20))
+	for sc.Scan() {
+		f := strings.Fields(sc.Text())
+		if len(f) == 2 && len(f[0]) == 64 {
+			sums[strings.TrimPrefix(f[1], "*")] = strings.ToLower(f[0])
+		}
+	}
+	return sums, sc.Err()
 }
 
 // wantUpdate: whether found should be offered over the running version. With test builds off, a test build
@@ -219,9 +285,13 @@ func wantUpdate(found, running string, test bool) bool {
 	return !test && isTestBuild(running)
 }
 
+var checkMu sync.Mutex
+
 // checkUpdate looks up the newest release on GitHub. A newer one becomes p.update: the Update button and one
 // notification; it installs only on a click. Returns the newest version.
 func (p *Party) checkUpdate() (latest string, err error) {
+	checkMu.Lock() // one check at a time: an older answer can't replace a newer one
+	defer checkMu.Unlock()
 	defer func() {
 		lastCheck.Lock()
 		lastCheck.at = time.Now()
@@ -235,12 +305,11 @@ func (p *Party) checkUpdate() (latest string, err error) {
 		lastCheck.Unlock()
 	}()
 	test := testBuildsOn()
-	u, err := newestRelease(test)
-	if err != nil || u == nil {
+	latest, err = newestVersion(test, false)
+	if err != nil || latest == "" {
 		return "", err
 	}
-	latest = u.Version
-	if !wantUpdate(u.Version, version, test) {
+	if !wantUpdate(latest, version, test) {
 		p.mu.Lock()
 		if p.update != nil && p.update.Busy == "" && !p.update.forced {
 			p.update = nil // e.g. test builds were switched off again
@@ -248,11 +317,14 @@ func (p *Party) checkUpdate() (latest string, err error) {
 		p.mu.Unlock()
 		return latest, nil
 	}
+	u, err := updateTo(latest)
+	if err != nil {
+		return "", err
+	}
 	p.mu.Lock()
-	// a new version, or the same one whose files are there now (the release is published before its
-	// files are all uploaded)
+	// also the same version again: its files may be there now, or its last install failed and can be tried again
 	fresh := p.update == nil || p.update.Version != u.Version
-	if fresh || (u.Auto && !p.update.Auto && p.update.Busy == "") {
+	if p.update == nil || p.update.Busy == "" {
 		p.update = u
 	}
 	p.mu.Unlock()
@@ -271,12 +343,16 @@ func (p *Party) checkUpdate() (latest string, err error) {
 // InstallTestBuild (Settings → Updates): install the newest test build, also when it's the version running
 // now (to test an install again).
 func (p *Party) InstallTestBuild() error {
-	u, err := newestReleaseOf(true, true)
+	v, err := newestVersion(true, true)
 	if err != nil {
 		return err
 	}
-	if u == nil || !u.Test {
+	if v == "" {
 		return errors.New("there is no test build yet")
+	}
+	u, err := updateTo(v)
+	if err != nil {
+		return err
 	}
 	if !u.Auto {
 		return errors.New("F1 Party can't install it by itself here: download it from the release page")
@@ -329,9 +405,10 @@ func (p *Party) InstallUpdate() error {
 	go func() {
 		defer updating.Store(false)
 		set("Downloading…", "")
-		if !selfWritable() && runtime.GOOS == "windows" && u.setup != "" {
+		progress := func(pct int) { set(fmt.Sprintf("Downloading… %d%%", pct), "") }
+		if !selfWritable() && runtime.GOOS == "windows" && u.setupSum != "" {
 			// Program Files: the installer does it (Windows asks for permission once)
-			if err := runSetupUpdate(u); err != nil {
+			if err := runSetupUpdate(u, progress); err != nil {
 				set("", "Update failed: "+err.Error())
 				return
 			}
@@ -341,19 +418,15 @@ func (p *Party) InstallUpdate() error {
 			}
 			return
 		}
-		self, err := swapExe(u)
+		self, err := selfPath()
+		if err == nil {
+			err = swapExe(u, self, progress)
+		}
 		if err != nil {
 			set("", "Update failed: "+err.Error())
 			return
 		}
 		set("Restarting…", "")
-		cmd := exec.Command(self, "--after-update")
-		cmd.Dir = filepath.Dir(self)
-		detach(cmd)
-		if err := cmd.Start(); err != nil {
-			set("", "Update installed; start F1 Party again")
-			return
-		}
 		if restartAfterUpdate != nil {
 			restartAfterUpdate()
 		}
@@ -391,11 +464,7 @@ func selfWritable() bool {
 // runSetupUpdate downloads the release's installer, checks its SHA-256 against the release's checksums, and
 // hands over to a small hidden PowerShell script: it waits for F1 Party to quit, runs the installer silently
 // (Windows shows its permission prompt) and starts F1 Party again, also when the prompt is declined.
-func runSetupUpdate(u *Update) error {
-	want, err := expectedSum(u.sums, updateSetup)
-	if err != nil {
-		return err
-	}
+func runSetupUpdate(u *Update, progress func(int)) error {
 	self, err := selfPath()
 	if err != nil {
 		return err
@@ -405,26 +474,9 @@ func runSetupUpdate(u *Update) error {
 		return err
 	}
 	setup := filepath.Join(dir, updateSetup)
-	f, err := os.Create(setup)
-	if err != nil {
+	if err := download(releaseFile(u.Version, updateSetup), u.setupSum, setup, progress); err != nil {
+		os.RemoveAll(dir)
 		return err
-	}
-	c := &http.Client{Timeout: 5 * time.Minute}
-	res, err := c.Get(u.setup)
-	if err != nil {
-		f.Close()
-		return err
-	}
-	defer res.Body.Close()
-	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(f, h), io.LimitReader(res.Body, 300<<20))
-	f.Close()
-	if err != nil || res.StatusCode != 200 {
-		return fmt.Errorf("download failed (%d)", res.StatusCode)
-	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != want {
-		os.Remove(setup)
-		return errors.New("the download doesn't match the release's checksum")
 	}
 	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 	script := fmt.Sprintf(`$ErrorActionPreference = 'SilentlyContinue'
@@ -442,94 +494,151 @@ Remove-Item -LiteralPath %s -Recurse -Force
 	return cmd.Start()
 }
 
-// swapExe downloads the new program next to the running one, checks its SHA-256, and swaps them: the running
-// one becomes .old (Windows lets a running exe be renamed, Linux keeps running the old file) and is removed on
-// the next start. Returns the path to start the new version from (on Linux os.Executable now names the .old).
-func swapExe(u *Update) (string, error) {
-	want, err := expectedSum(u.sums, updateExe)
+// download puts url in the file dest and checks its SHA-256; dest is gone when that fails. progress gets whole
+// percentages.
+func download(url, sum, dest string, progress func(int)) (err error) {
+	f, err := os.Create(dest)
 	if err != nil {
-		return "", err
+		return fmt.Errorf("can't write to %s (run the installer from the release page instead)", filepath.Dir(dest))
 	}
-	self, err := selfPath()
+	defer func() {
+		if cerr := f.Close(); err == nil {
+			err = cerr // a full disk can show only here
+		}
+		if err != nil {
+			os.Remove(dest)
+		}
+	}()
+	res, err := githubGet(&http.Client{Timeout: 5 * time.Minute}, url)
 	if err != nil {
-		return "", err
-	}
-	dir := filepath.Dir(self)
-	tmp := filepath.Join(dir, ".F1Party.new.exe")
-	f, err := os.Create(tmp)
-	if err != nil {
-		return "", fmt.Errorf("can't write to %s (run the installer from the release page instead)", dir)
-	}
-	c := &http.Client{Timeout: 5 * time.Minute}
-	res, err := c.Get(u.exe)
-	if err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return "", err
-	}
-	defer res.Body.Close()
-	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(f, h), io.LimitReader(res.Body, 200<<20))
-	f.Close()
-	if err != nil || res.StatusCode != 200 {
-		os.Remove(tmp)
-		return "", fmt.Errorf("download failed (%d)", res.StatusCode)
-	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != want {
-		os.Remove(tmp)
-		return "", errors.New("the download doesn't match the release's checksum")
-	}
-	if err := os.Chmod(tmp, 0o755); err != nil {
-		os.Remove(tmp)
-		return "", err
-	}
-	old := self + ".old"
-	os.Remove(old)
-	if err := os.Rename(self, old); err != nil {
-		os.Remove(tmp)
-		return "", err
-	}
-	if err := os.Rename(tmp, self); err != nil {
-		os.Rename(old, self) // put the running version back
-		return "", err
-	}
-	return self, nil
-}
-
-// expectedSum reads the line for name from the release's checksums.txt ("<sha256>  <name>").
-func expectedSum(url, name string) (string, error) {
-	c := &http.Client{Timeout: 20 * time.Second}
-	res, err := c.Get(url)
-	if err != nil {
-		return "", err
+		return err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("checksums.txt: %s", res.Status)
+		return fmt.Errorf("download failed (%d)", res.StatusCode)
 	}
-	sc := bufio.NewScanner(io.LimitReader(res.Body, 1<<20))
-	for sc.Scan() {
-		f := strings.Fields(sc.Text())
-		if len(f) == 2 && strings.TrimPrefix(f[1], "*") == name && len(f[0]) == 64 {
-			return strings.ToLower(f[0]), nil
-		}
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(f, h, &percent{total: res.ContentLength, tell: progress}), io.LimitReader(res.Body, 300<<20)); err != nil {
+		return fmt.Errorf("the download stopped halfway: %v", err)
 	}
-	if err := sc.Err(); err != nil {
-		return "", err
+	if hex.EncodeToString(h.Sum(nil)) != sum {
+		return errors.New("the download doesn't match the release's checksum")
 	}
-	return "", errors.New("the release has no checksum for " + name)
+	return nil
 }
 
-// afterUpdate runs first in the new exe: wait for the old one to close, and clean up what it left.
-func afterUpdate(args []string) {
-	self, err := os.Executable()
-	if err == nil {
-		defer os.Remove(self + ".old")
+// percent counts what is written to it and tells each new whole percentage.
+type percent struct {
+	done, total int64
+	last        int
+	tell        func(int)
+}
+
+func (p *percent) Write(b []byte) (int, error) {
+	p.done += int64(len(b))
+	if p.total > 0 {
+		if n := int(p.done * 100 / p.total); n != p.last {
+			p.last = n
+			p.tell(n)
+		}
 	}
-	for _, a := range args {
-		if a == "--after-update" {
-			time.Sleep(3 * time.Second) // the old app is quitting and still holds the single-instance lock
+	return len(b), nil
+}
+
+const updateNew = ".F1Party.new.exe" // the download, next to the program
+
+// swapExe downloads the new program next to the running one (self), swaps them and starts the new one, which
+// waits until this one has quit. The running one becomes .old (Windows lets a running exe be renamed, Linux keeps
+// running the old file) and is removed on the next start. When anything fails, self is the old program again.
+func swapExe(u *Update, self string, progress func(int)) error {
+	dir := filepath.Dir(self)
+	tmp, old := filepath.Join(dir, updateNew), self+".old"
+	if err := download(releaseFile(u.Version, updateExe), u.exeSum, tmp, progress); err != nil {
+		return err
+	}
+	defer os.Remove(tmp) // after the swap it isn't there any more
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		return err
+	}
+	if err := tryNew(tmp, u.Version); err != nil {
+		return err
+	}
+	os.Remove(old)
+	if err := os.Rename(self, old); err != nil {
+		return err
+	}
+	err := os.Rename(tmp, self)
+	if err == nil {
+		cmd := exec.Command(self, "--after-update", strconv.Itoa(os.Getpid()))
+		cmd.Dir = dir
+		detach(cmd)
+		if err = cmd.Start(); err == nil {
+			return nil
+		}
+		err = fmt.Errorf("the new version can't be started, so the old one is back (%v)", err)
+		os.Rename(self, tmp)
+	}
+	os.Rename(old, self)
+	return err
+}
+
+// tryNew (Linux): not every system can run the new program (a missing or older library), so it has to say its
+// version before it replaces this one. Versions before 1.23 don't know --version and would open their window.
+func tryNew(exe, v string) error {
+	if runtime.GOOS != "linux" || compareVersions(baseVersion(v), "1.23.0") < 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, exe, "--version").Output()
+	if got := strings.TrimSpace(string(out)); err != nil || got != v {
+		log.Printf("update: %s --version says %q (%v)", exe, got, err)
+		return errors.New("the new version doesn't run on this system, so nothing was changed")
+	}
+	return nil
+}
+
+// afterUpdate runs first in the new program: wait until the old one has quit (it holds the single-instance
+// lock), and clean up what the update left.
+func afterUpdate(args []string) {
+	if self, err := selfPath(); err == nil {
+		defer os.Remove(self + ".old")
+		defer os.Remove(filepath.Join(filepath.Dir(self), updateNew))
+	}
+	for i, a := range args {
+		if a != "--after-update" {
+			continue
+		}
+		if i+1 < len(args) {
+			if pid, err := strconv.Atoi(args[i+1]); err == nil {
+				waitForExit(pid, 20*time.Second)
+				return
+			}
+		}
+		time.Sleep(3 * time.Second) // started by a version before 1.23, which doesn't say its process id
+		return
+	}
+}
+
+// waitForExit waits until process pid is gone, at most as long as given.
+func waitForExit(pid int, most time.Duration) {
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return // Windows: gone already
+	}
+	gone := make(chan struct{})
+	go func() {
+		defer close(gone)
+		if runtime.GOOS == "windows" {
+			p.Wait()
 			return
 		}
+		for p.Signal(syscall.Signal(0)) == nil { // (Wait only works for our own children there)
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
+	select {
+	case <-gone:
+	case <-time.After(most):
 	}
 }

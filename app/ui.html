@@ -1067,7 +1067,7 @@ function updatesTab(group, hint) {
 	return el("div", {},
 		group("F1 Party",
 			el("div", { className: "setrow" }, el("span", { className: "setlbl", textContent: "Your version" }), cur),
-			hint("F1 Party looks for updates when it starts and when you open it again from the tray. A new version shows a notification and the red Update button at the top; it installs only when you click it."),
+			hint("F1 Party looks for updates when it starts, when you open it again from the tray and every 6 hours. A new version shows a notification and the red Update button at the top; it installs only when you click it."),
 			el("div", { className: "row", style: "gap:8px; margin-top:4px" }, checkBtn, install),
 			res),
 		group("Test builds",
