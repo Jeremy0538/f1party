@@ -33,7 +33,7 @@ func openLog() {
 	if err != nil {
 		return
 	}
-	log.SetOutput(io.MultiWriter(os.Stderr, f))
+	log.SetOutput(io.MultiWriter(f, os.Stderr)) // the file first: without a console stderr fails and ends the write
 	_ = debug.SetCrashOutput(f, debug.CrashOptions{}) // a crash goes in the log too: on Windows nobody sees stderr
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
 	log.Printf("---- F1 Party %s started", version)
