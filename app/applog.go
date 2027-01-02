@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"sort"
 	"time"
 )
@@ -33,6 +34,7 @@ func openLog() {
 		return
 	}
 	log.SetOutput(io.MultiWriter(os.Stderr, f))
+	_ = debug.SetCrashOutput(f, debug.CrashOptions{}) // a crash goes in the log too: on Windows nobody sees stderr
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
 	log.Printf("---- F1 Party %s started", version)
 }

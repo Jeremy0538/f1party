@@ -104,21 +104,12 @@ func groupToken(arg string) string {
 	return t
 }
 
-// teamLinkToken: the token in a pasted team link (https://…/f1party/group/TOKEN or f1party://group/TOKEN), or "".
+// teamLinkToken: the token in a pasted team link (https://…/group/TOKEN or f1party://group/TOKEN), or "".
 func teamLinkToken(s string) string {
 	if t := groupToken(s); t != "" {
 		return t
 	}
-	u, err := url.Parse(s)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
-		return ""
-	}
-	for _, p := range []string{"/f1party/group/", "/f1party-test/group/"} { // the live or the test relay
-		if rest, ok := strings.CutPrefix(u.Path, p); ok {
-			return groupToken("f1party://group/" + rest)
-		}
-	}
-	return ""
+	return relayLinkToken(s, "group")
 }
 
 // relayJSON posts in to the relay path and decodes the answer into out; the relay's text is the error.

@@ -9,7 +9,7 @@ import (
 
 // Profile pictures and team logos against a local relay (see people_integration_test.go):
 //
-//	F1PARTY_TEST_RELAY=ws://localhost:8787/f1party/ws go test -run TestPics
+//	F1PARTY_TEST_RELAY=ws://localhost:8787/ws go test -run TestPics
 func TestPics(t *testing.T) {
 	relay := os.Getenv("F1PARTY_TEST_RELAY")
 	if relay == "" {

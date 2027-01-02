@@ -8,7 +8,7 @@ import (
 // Removing someone from a team gives it a new key (#9): members who stay get it at check-in, the removed one
 // loses the team, and the old key gets nobody else in (also not under a new identity) and makes no links.
 //
-//	F1PARTY_TEST_RELAY=ws://localhost:8787/f1party/ws go test -run TestTeamKeyAfterKick
+//	F1PARTY_TEST_RELAY=ws://localhost:8787/ws go test -run TestTeamKeyAfterKick
 //	(relay: wrangler dev --var SKIP_WEBHOOK_CHECK:1)
 func TestTeamKeyAfterKick(t *testing.T) {
 	relay := os.Getenv("F1PARTY_TEST_RELAY")

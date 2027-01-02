@@ -323,6 +323,7 @@ type guestMeasure struct {
 	prevAt     time.Time // when it was read
 	prevPaused bool
 	prevHostOK bool
+	onFrame    bool // live: this tick's gap is from the picture itself (frame.go), not the timing clock
 }
 
 // tick: once a second, the gap to the host (nil: can't be measured) and what the guest is doing.
@@ -335,6 +336,7 @@ func (g *guestMeasure) tick(status string, drift *float64, live, liveTrack, paus
 	if live {
 		v["kind"] = "live"
 		v["track"] = liveTrack
+		v["frame"] = g.onFrame
 	} else {
 		v["kind"] = "replay"
 	}

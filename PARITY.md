@@ -22,7 +22,7 @@ switches in mvapp.go, uf1.go, watch.go, plugin.go, update.go, settings.go and ex
 | Tidy windows, battle mode on top | yes | Hyprland: floating windows only; other desktops: no | winplace_*.go |
 | Main screen size (pick main feed) | yes | Hyprland: the monitor at 0,0; other desktops: picks the feed by name | screen_*.go, winplace_linux.go |
 | Tray icon, keep running on close | yes | no, closing quits | tray_*.go |
-| Automatic update | download, checksum, replace | same, when F1 Party may write its own folder (not a /usr package install) | update.go |
+| Automatic update | download, checksum, replace | same, and the new program is tried first; when F1 Party may write its own folder (not a /usr package install) | update.go |
 | Settings tabs shown | all | desktop and window parts only on Hyprland ("desktops" flag, places), taskbar never | settings.go, extras.go, ui.html |
 
 ## Why Linux is missing the window features

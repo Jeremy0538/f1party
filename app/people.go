@@ -607,23 +607,12 @@ func redeemFriendLink(token string) (string, error) {
 	return r.Name, nil
 }
 
-// friendLinkToken: the token in a friend link (https://…/f1party/friend/TOKEN or f1party://friend/TOKEN), or "".
+// friendLinkToken: the token in a friend link (https://…/friend/TOKEN or f1party://friend/TOKEN), or "".
 func friendLinkToken(s string) string {
 	if rest, ok := strings.CutPrefix(s, "f1party://friend/"); ok {
 		return groupToken("f1party://group/" + rest)
 	}
-	rest, ok := strings.CutPrefix(s, "https://")
-	if !ok {
-		rest, ok = strings.CutPrefix(s, "http://")
-	}
-	if ok {
-		for _, p := range []string{"/f1party/friend/", "/f1party-test/friend/"} { // the live or the test relay
-			if i := strings.Index(rest, p); i > 0 && !strings.ContainsAny(rest[:i], "/?#") {
-				return groupToken("f1party://group/" + rest[i+len(p):])
-			}
-		}
-	}
-	return ""
+	return relayLinkToken(s, "friend")
 }
 
 // joinTeamByKey: a pasted team key; the relay says which team it is.
