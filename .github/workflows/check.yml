@@ -53,6 +53,7 @@ jobs:
         run: |
           go vet ${{ matrix.tags && format('-tags {0}', matrix.tags) || '' }} ./...
           go test ${{ matrix.tags && format('-tags {0}', matrix.tags) || '' }} ./...
+          if [[ "$RUNNER_OS" == Windows ]]; then go test github.com/wailsapp/go-webview2/pkg/edge; fi # our changed copy (third_party)
       - name: Install Wails
         run: go install github.com/wailsapp/wails/v2/cmd/wails@${WAILS_VERSION}
       - name: Build
