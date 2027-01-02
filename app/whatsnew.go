@@ -13,6 +13,7 @@ type newsItem struct {
 }
 
 var whatsNew = []newsItem{
+	{"1.23.1", "Choosing a profile picture or team logo on Windows no longer closes F1 Party.", "party"},
 	{"1.23.0", "Live sessions: F1 Party now compares the picture itself instead of MultiViewer's timing clock, so a guest lines up with the host once and stays there, without speeding up and slowing down all the time.", "sync"},
 	{"1.23.0", "F1 Party has its own address: f1party.jeremyklootwijk.nl. Versions before 1.23 can no longer reach the party server, so everyone needs this update.", ""},
 	{"1.23.0", "Updating is safer: it shows how far the download is, and when the new version can't start on your computer the old one stays. F1 Party also looks for updates every 6 hours while it's open.", "updates"},
